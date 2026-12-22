@@ -6,8 +6,8 @@ metadata:
 spec:
   refreshInterval: 1h
   secretStoreRef:
-    name: openbao-backend
-    kind: SecretStore
+    name: openbao-k8s-backend
+    kind: ClusterSecretStore
   target:
     name: {{ .Values.db.name }}-superuser
   data:
