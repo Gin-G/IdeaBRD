@@ -144,8 +144,8 @@ intended to be deployed by **Argo CD** (see `argocd/ideabrd-application.yaml`).
 - **CloudNativePG operator** (provides the `Cluster` CRD)
 - **External Secrets Operator** (provides `SecretStore` / `ExternalSecret`)
 - **Traefik** ingress controller (provides the `Middleware` CRD; `traefik` IngressClass)
-- **OpenBao/Vault** reachable at `openbao.openbao.svc.cluster.local:8200`, plus an
-  `openbao-credentials` Secret (key `OPENBAO_TOKEN`) in the `ideabrd` namespace
+- **OpenBao/Vault** reachable at `openbao.openbao.svc.cluster.local:8200`, plus a
+  `ClusterSecretStore` named `openbao-k8s-backend` that can read it
 - cert-manager `ClusterIssuer` `letsencrypt-cloudflare` and external-dns (for the ingress)
 
 ### OpenBao secret paths
@@ -177,7 +177,7 @@ helm install ideabrd ./chart --namespace ideabrd --create-namespace
 
 What happens:
 
-- A `SecretStore` (`openbao-backend`) and three `ExternalSecret`s materialize the backend
+- Three `ExternalSecret`s (via `openbao-k8s-backend`) materialize the backend
   config Secret plus the CNPG superuser/app-user Secrets from OpenBao.
 - A CNPG `Cluster` boots Postgres using those credentials; the backend builds
   `DATABASE_URL` as `postgresql+asyncpg://$(DB_USER):$(DB_PASS)@ideabrd-db-rw:5432/ideabrd`.
