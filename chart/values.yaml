@@ -72,9 +72,10 @@ db:
   # Backups. The cluster is a single instance with no replica, so its volume is
   # the only copy of anything not yet published to git.
   backup:
-    # Nightly pg_dump to a PVC. Self-contained: no cloud account, no extra
-    # credentials, and restorable with pg_restore anywhere.
-    enabled: true
+    # Nightly pg_dump to a PVC. Off: it never produced a dump here (the
+    # postgres:17 client below is older than the cluster's Postgres 18, and
+    # pg_dump refuses a newer server). To use it, set image to match the server.
+    enabled: false
     schedule: "0 2 * * *"
     keepDays: 14
     size: 10Gi

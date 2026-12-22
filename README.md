@@ -496,7 +496,7 @@ See [`android/README.md`](android/README.md) for how to build it and what it doe
 The CNPG cluster runs a single instance with no replica, so its volume is the only copy of
 anything not yet published to git.
 
-- **A nightly `pg_dump`** to a dedicated PVC (`db.backup`, on by default): a CronJob writes
+- **A nightly `pg_dump`** to a dedicated PVC (`db.backup`, off by default; set its `image` to at least the server's Postgres version before enabling): a CronJob writes
   `ideabrd-<timestamp>.dump` and prunes anything older than `keepDays`. Deliberately
   self-contained — no cloud account, no extra credentials — and restorable with `pg_restore`
   anywhere, including a laptop, which is where a restore usually has to happen when the cluster
