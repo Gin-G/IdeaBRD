@@ -1,326 +1,132 @@
 """The GitHub webhook receiver.
 
-Everything else in the app finds out about GitHub by asking. That means an
-issue closed on GitHub is invisible until somebody opens the tile, which on a
-board of tiles can be weeks. These tests cover the other direction: GitHub
-tells us, the board changes, and it changes for everyone who can see it.
-
-The endpoint is public, so the first two tests are the important ones — an
-unsigned request must not be able to write into anybody's board.
+The endpoint is public, so the first tests are the important ones: an unsigned
+request must not be able to change what anybody sees.
 """
 
 from __future__ import annotations
 
-import base64
 import hashlib
 import hmac
 import json
 
-import httpx
 import pytest
-import respx
 
+from app import sessions, store
 from app.config import settings
+from app.realtime import manager
+from tests.conftest import BOARD
+from tests.fakegithub import issue
+from tests.test_ideas import FILE, add
 
-BASE = "https://api.github.com"
 REPO = "octocat/hello"
-CONTENTS = f"{BASE}/repos/{REPO}/contents/IDEA.md"
-ROOT = f"{BASE}/repos/{REPO}/contents/"
-ISSUES = f"{BASE}/repos/{REPO}/issues"
 SECRET = "webhook-secret"
 
 
 @pytest.fixture
-def webhooks_enabled(monkeypatch):
+def hooks(monkeypatch):
     monkeypatch.setattr(settings, "github_webhook_secret", SECRET)
-    return SECRET
 
 
-def _signed(payload: dict, secret: str = SECRET) -> tuple[bytes, dict[str, str]]:
-    body = json.dumps(payload).encode()
-    digest = hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
-    return body, {"X-Hub-Signature-256": f"sha256={digest}"}
+@pytest.fixture
+def heard(monkeypatch):
+    messages = []
+
+    async def send(login, message):
+        messages.append((login, message))
+
+    monkeypatch.setattr(manager, "send", send)
+    return messages
 
 
-async def _post(client, event: str, payload: dict, *, secret: str = SECRET):
-    body, headers = _signed(payload, secret)
+async def post(client, event, payload, secret=SECRET):
+    body = json.dumps({"repository": {"full_name": REPO, "default_branch": "main"}, **payload}).encode()
+    signature = "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
     return await client.post(
         "/api/webhooks/github",
         content=body,
-        headers={**headers, "X-GitHub-Event": event, "Content-Type": "application/json"},
+        headers={"X-Hub-Signature-256": signature, "X-GitHub-Event": event},
     )
 
 
-def _file(text: str, sha: str = "sha-1") -> httpx.Response:
-    return httpx.Response(
-        200,
-        json={
-            "content": base64.b64encode(text.encode()).decode(),
-            "sha": sha,
-            "type": "file",
-        },
-    )
+def pushed(path="IDEA.md", ref="refs/heads/main", **kw):
+    return {"ref": ref, "commits": [{"modified": [path]}], **kw}
 
 
-async def _idea_with_issue_todo(client, issues: list[dict] | None = None) -> int:
-    """An idea whose IDEA.md binds a to-do to issue #12."""
-    respx.get(CONTENTS).mock(
-        return_value=_file("# Repo idea\n\n## Todos\n\n- [ ] Build MVP (#12)\n")
-    )
-    respx.get(ROOT).mock(return_value=httpx.Response(200, json=[]))
-    respx.put(CONTENTS).mock(
-        return_value=httpx.Response(200, json={"content": {"sha": "push-sha"}})
-    )
-    respx.get(ISSUES).mock(
-        return_value=httpx.Response(
-            200,
-            json=issues
-            if issues is not None
-            else [
-                {
-                    "number": 12,
-                    "title": "Build MVP",
-                    "state": "open",
-                    "html_url": f"https://github.com/{REPO}/issues/12",
-                }
-            ],
-        )
-    )
-    resp = await client.post(
-        "/api/ideas", json={"title": "Repo idea", "github_repo": REPO}
-    )
-    return resp.json()["id"]
+async def test_it_refuses_to_run_without_a_secret(anon):
+    assert (await post(anon, "ping", {})).status_code == 503
 
 
-async def _todos(idea_id: int) -> list:
-    """Read the to-dos straight from the database.
-
-    Going back through the API would re-pull from GitHub, and the pull is
-    authoritative — it would answer with the mocked listing rather than with
-    what the webhook wrote, which is the thing under test.
-    """
-    from app.db import SessionLocal
-    from app.models import Todo
-    from sqlalchemy import select
-
-    async with SessionLocal() as s:
-        return list(
-            (
-                await s.execute(
-                    select(Todo).where(Todo.idea_id == idea_id).order_by(Todo.position)
-                )
-            )
-            .scalars()
-            .all()
-        )
+async def test_wrong_and_missing_signatures_are_rejected(anon, hooks):
+    assert (await post(anon, "ping", {}, secret="wrong")).status_code == 401
+    r = await anon.post("/api/webhooks/github", content=b"{}", headers={"X-GitHub-Event": "push"})
+    assert r.status_code == 401
 
 
-def _issue_event(action: str, **kw) -> dict:
-    return {
-        "action": action,
-        "repository": {"full_name": REPO, "default_branch": "main"},
-        "issue": {
-            "number": kw.get("number", 12),
-            "title": kw.get("title", "Build MVP"),
-            "state": kw.get("state", "open"),
-            "html_url": f"https://github.com/{REPO}/issues/12",
-            "labels": [{"name": n} for n in kw.get("labels", ())],
-            "comments": kw.get("comments", 0),
-            **({"assignee": {"login": kw["assignee"]}} if kw.get("assignee") else {}),
-        },
-    }
+async def test_ping_and_events_of_no_interest(anon, hooks):
+    assert (await post(anon, "ping", {})).json()["handled"] is True
+    assert (await post(anon, "star", {"action": "created"})).json()["handled"] is False
 
 
-# ---- authentication ----
+async def test_an_issue_event_reaches_an_open_board(client, gh, hooks, heard):
+    repo = gh.add(REPO, {"IDEA.md": FILE.replace("two", "two (#12)")})
+    repo.issues[12] = issue(REPO, 12, "two")
+    idea = await add(client, "Hello", github_repo=REPO)
+    await client.get(f"/api/ideas/{idea['id']}")
+    heard.clear()
+
+    # The listing still has it open: GitHub's list can trail its own webhook.
+    closed = issue(REPO, 12, "two", "closed", labels=[{"name": "bug"}], comments=1)
+    r = await post(client, "issues", {"action": "closed", "issue": closed})
+    assert r.json()["ideas"] == 1
+    assert heard == [("octocat", {"type": "idea", "action": "updated", "id": idea["id"]})]
+    todo = (await client.get(f"/api/ideas/{idea['id']}")).json()["todos"][1]
+    assert todo["done"] is True and todo["github_issue_labels"] == ["bug"]
+
+    await post(client, "issues", {"action": "deleted", "issue": closed})
+    todo = (await client.get(f"/api/ideas/{idea['id']}")).json()["todos"][1]
+    assert todo["text"] == "two" and todo["done"] is False
 
 
-@pytest.mark.asyncio
-async def test_without_a_secret_the_endpoint_refuses_to_run(anon_client):
-    """An unauthenticated writer into people's boards is not a default."""
-    resp = await _post(anon_client, "issues", _issue_event("closed"))
-    assert resp.status_code == 503
+async def test_a_push_to_an_ideas_repo_refreshes_its_tile(client, gh, hooks, heard):
+    repo = gh.add(REPO, {"IDEA.md": FILE})
+    await add(client, "Hello", github_repo=REPO)
+    heard.clear()
+    gh.push(repo, "IDEA.md", FILE.replace("progress: 40", "progress: 90"))
+    assert (await post(client, "push", pushed())).json()["ideas"] == 1
+    assert len(heard) == 1
+    assert (await client.get("/api/ideas")).json()[0]["progress"] == 90
 
 
-@pytest.mark.asyncio
-async def test_a_wrong_signature_is_rejected(anon_client, webhooks_enabled):
-    resp = await _post(
-        anon_client, "issues", _issue_event("closed"), secret="not-the-secret"
-    )
-    assert resp.status_code == 401
+async def test_pushes_that_move_no_tile_say_nothing(client, gh, hooks, heard):
+    repo = gh.add(REPO, {"IDEA.md": FILE})
+    idea = await add(client, "Hello", github_repo=REPO)
+    await client.patch(f"/api/ideas/{idea['id']}", json={"progress": 55})
+    heard.clear()
+    await post(client, "push", pushed())  # our own commit, coming back
+    calls = len(gh.calls)
+    gh.push(repo, "IDEA.md", FILE)
+    await post(client, "push", pushed("src/main.py"))
+    await post(client, "push", pushed(ref="refs/heads/feature"))
+    assert heard == [] and len(gh.calls) == calls
 
 
-@pytest.mark.asyncio
-async def test_an_unsigned_request_is_rejected(anon_client, webhooks_enabled):
-    resp = await anon_client.post(
-        "/api/webhooks/github",
-        json=_issue_event("closed"),
-        headers={"X-GitHub-Event": "issues"},
-    )
-    assert resp.status_code == 401
+async def test_a_push_to_the_board_itself(client, board, gh, hooks, heard):
+    await add(client, "A")
+    heard.clear()
+    where = {"repository": {"full_name": BOARD, "default_branch": "main"}}
+    await post(client, "push", {**pushed("ideas/a/IDEA.md", after=board.head), **where})
+    assert heard == []
+    after = gh.push(board, "ideas/b/IDEA.md", "# B\n")
+    await post(client, "push", {**pushed("ideas/b/IDEA.md", after=after), **where})
+    assert heard == [("octocat", {"type": "board"})]
 
 
-@pytest.mark.asyncio
-async def test_ping_is_answered(anon_client, webhooks_enabled):
-    resp = await _post(anon_client, "ping", {"zen": "Anything added dilutes everything"})
-    assert resp.status_code == 200 and resp.json()["handled"] is True
-
-
-# ---- issues ----
-
-
-@pytest.mark.asyncio
-@respx.mock
-async def test_an_issue_closed_on_github_ticks_the_todo(
-    users, make_client, anon_client, webhooks_enabled
-):
-    client = make_client(users["a"])
-    idea_id = await _idea_with_issue_todo(client)
-    assert (await client.get(f"/api/ideas/{idea_id}")).json()["todos"][0]["done"] is False
-
-    resp = await _post(anon_client, "issues", _issue_event("closed", state="closed"))
-    assert resp.status_code == 200
-    assert resp.json() == {"event": "issues", "handled": True, "ideas": 1}
-    assert (await _todos(idea_id))[0].done is True
-
-
-@pytest.mark.asyncio
-@respx.mock
-async def test_labels_and_assignee_arrive_with_the_event(
-    users, make_client, anon_client, webhooks_enabled
-):
-    client = make_client(users["a"])
-    idea_id = await _idea_with_issue_todo(client)
-    await _post(
-        anon_client,
-        "issues",
-        _issue_event("labeled", labels=["bug"], assignee="octocat", comments=2),
-    )
-    todo = (await _todos(idea_id))[0]
-    assert todo.github_issue_labels == ["bug"]
-    assert todo.github_issue_assignee == "octocat"
-    assert todo.github_issue_comments == 2
-
-
-@pytest.mark.asyncio
-@respx.mock
-async def test_a_comment_updates_the_count(
-    users, make_client, anon_client, webhooks_enabled
-):
-    client = make_client(users["a"])
-    idea_id = await _idea_with_issue_todo(client)
-    await _post(
-        anon_client, "issue_comment", {**_issue_event("created", comments=5), "comment": {}}
-    )
-    assert (await _todos(idea_id))[0].github_issue_comments == 5
-
-
-@pytest.mark.asyncio
-@respx.mock
-async def test_a_deleted_issue_leaves_the_todo_behind_unbound(
-    users, make_client, anon_client, webhooks_enabled
-):
-    """Deleting an issue must not delete somebody's to-do along with it."""
-    client = make_client(users["a"])
-    idea_id = await _idea_with_issue_todo(client)
-    await _post(anon_client, "issues", _issue_event("deleted"))
-
-    todos = await _todos(idea_id)
-    assert [t.text for t in todos] == ["Build MVP"]
-    assert todos[0].github_issue_number is None
-
-
-@pytest.mark.asyncio
-@respx.mock
-async def test_an_event_for_a_repo_nobody_links_is_a_no_op(
-    anon_client, webhooks_enabled
-):
-    payload = _issue_event("closed")
-    payload["repository"]["full_name"] = "someone/else"
-    resp = await _post(anon_client, "issues", payload)
-    assert resp.json()["ideas"] == 0
-
-
-@pytest.mark.asyncio
-async def test_an_event_we_take_no_interest_in_is_acknowledged(
-    anon_client, webhooks_enabled
-):
-    resp = await _post(anon_client, "star", {"repository": {"full_name": REPO}})
-    assert resp.status_code == 200 and resp.json()["handled"] is False
-
-
-# ---- push ----
-
-
-@pytest.mark.asyncio
-@respx.mock
-async def test_a_push_touching_the_idea_file_pulls_it(
-    users, make_client, anon_client, webhooks_enabled
-):
-    client = make_client(users["a"])
-    idea_id = await _idea_with_issue_todo(client)
-
-    respx.get(CONTENTS).mock(
-        return_value=_file(
-            "---\nstatus: done\n---\n\n# Renamed on GitHub\n\n## Todos\n", sha="sha-9"
-        )
-    )
-    resp = await _post(
-        anon_client,
-        "push",
-        {
-            "ref": "refs/heads/main",
-            "repository": {"full_name": REPO, "default_branch": "main"},
-            "commits": [{"modified": ["IDEA.md"]}],
-        },
-    )
-    assert resp.json()["ideas"] == 1
-    # Straight from the database: the pull already happened.
-    from app.db import SessionLocal
-    from app.models import Idea
-
-    async with SessionLocal() as s:
-        idea = await s.get(Idea, idea_id)
-        assert idea.title == "Renamed on GitHub"
-        assert idea.status == "done"
-
-
-@pytest.mark.asyncio
-@respx.mock
-async def test_a_push_that_changes_nothing_on_the_tile_costs_nothing(
-    users, make_client, anon_client, webhooks_enabled
-):
-    client = make_client(users["a"])
-    await _idea_with_issue_todo(client)
-    contents = respx.get(CONTENTS)
-    before = len(contents.calls)
-    resp = await _post(
-        anon_client,
-        "push",
-        {
-            "ref": "refs/heads/main",
-            "repository": {"full_name": REPO, "default_branch": "main"},
-            "commits": [{"modified": ["src/main.py"]}],
-        },
-    )
-    assert resp.json()["ideas"] == 0
-    assert len(contents.calls) == before, "ordinary development is not a tile change"
-
-
-@pytest.mark.asyncio
-@respx.mock
-async def test_a_push_to_another_branch_is_ignored(
-    users, make_client, anon_client, webhooks_enabled
-):
-    """A tile follows the default branch; unmerged work is not the idea."""
-    client = make_client(users["a"])
-    await _idea_with_issue_todo(client)
-    resp = await _post(
-        anon_client,
-        "push",
-        {
-            "ref": "refs/heads/feature",
-            "repository": {"full_name": REPO, "default_branch": "main"},
-            "commits": [{"modified": ["IDEA.md"]}],
-        },
-    )
-    assert resp.json()["ideas"] == 0
+async def test_with_nobody_signed_in_there_is_nothing_to_do(client, gh, hooks):
+    gh.add(REPO, {"IDEA.md": FILE})
+    await add(client, "Hello", github_repo=REPO)
+    sessions.clear()
+    store.clear_cache()
+    calls = len(gh.calls)
+    assert (await post(client, "push", pushed())).json()["ideas"] == 0
+    assert len(gh.calls) == calls

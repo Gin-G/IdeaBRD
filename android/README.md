@@ -266,10 +266,6 @@ rest of somebody's repository would be worse than saying so.
 - **Live repo data.** Stars, forks and open pull requests are API reads the
   server does; the device shows the repository and its issues, not its
   statistics.
-- **Collaboration.** Collaborators, invitations and roles are server features
-  that assume an account system. On a git-only board, sharing an idea means
-  giving it a repository of its own and adding people there — the API calls that
-  have no meaning here say so rather than failing obscurely.
 - **On-device verification.** CI compiles and packages the app, and `:core` is
   well covered, but JGit's behaviour on a real device — storage permissions,
   large clones, background time limits — has not been exercised on hardware.

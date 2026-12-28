@@ -9,7 +9,7 @@ export const auth = $state<{
 }>({
 	user: null,
 	loading: true,
-	providers: { google: true, github: false, dev: false }
+	providers: { github: true, dev: false }
 });
 
 export async function loadUser() {

@@ -14,7 +14,7 @@
 		ontodos
 	}: {
 		idea?: Idea | null;
-		onsave: (data: Partial<Idea>) => void;
+		onsave: (data: Partial<Idea>) => Promise<void>;
 		oncancel: () => void;
 		/** Uploads persist immediately (they need an id), so the parent is told directly. */
 		onlogo?: (idea: Idea) => void;
@@ -32,20 +32,18 @@
 	let isPublic = $state(init?.public ?? false);
 	let site = $state(init?.site ?? '');
 	let sitePublic = $state(init?.site_public ?? false);
-	// Public is a choice about the owner's own board, so only the owner sees it.
-	const canPublish = !init || init.role === 'owner';
 	let logo = $state(init?.logo_url ?? '');
 	let repo = $state(init?.github_repo ?? '');
 	let saving = $state(false);
+	let saveError = $state('');
 	let uploading = $state(false);
 	let uploadError = $state('');
-
-	const uploaded = $derived(logo.startsWith('/api/'));
 
 	// Linking a repo means seeding it with the idea's IDEA.md, which is the
 	// server's job. Offering the field on the device would let someone turn a
 	// held idea into a pointer to a repo that doesn't have it yet.
-	const canLinkRepo = !isNative();
+	const native = isNative();
+	const canLinkRepo = !native;
 
 	// The to-do list writes through to the API as it is edited, so it keeps its
 	// own copy rather than waiting for Save like the fields above it.
@@ -85,20 +83,26 @@
 		}
 	}
 
-	function submit(e: SubmitEvent) {
+	async function submit(e: SubmitEvent) {
 		e.preventDefault();
 		if (!title.trim()) return;
 		saving = true;
-		onsave({
-			title: title.trim(),
-			status,
-			color,
-			...(canPublish ? { public: isPublic } : {}),
-			site: site.trim() || null,
-			site_public: !!site.trim() && sitePublic,
-			logo_url: logo.trim() || null,
-			github_repo: repo.trim() || null
-		});
+		saveError = '';
+		try {
+			await onsave({
+				title: title.trim(),
+				status,
+				color,
+				public: isPublic,
+				site: site.trim() || null,
+				site_public: !!site.trim() && sitePublic,
+				github_repo: repo.trim() || null
+			});
+		} catch (err) {
+			saveError = err instanceof Error ? err.message : 'Something went wrong';
+		} finally {
+			saving = false;
+		}
 	}
 </script>
 
@@ -161,7 +165,6 @@
 				{/if}
 			</div>
 
-			{#if canPublish}
 				<label class="flex cursor-pointer items-start gap-3 rounded-lg border border-white/10 p-3 hover:bg-white/5">
 					<input type="checkbox" class="mt-0.5 h-4 w-4 accent-indigo-500" bind:checked={isPublic} />
 					<span class="text-sm">
@@ -172,14 +175,10 @@
 						</span>
 					</span>
 				</label>
-			{/if}
 
 			<div>
-				<label class="mb-1 block text-xs font-medium text-slate-400" for="logo"
-					>Logo (emoji, image URL, or an upload)</label
-				>
-				<input id="logo" class="input" bind:value={logo} placeholder="🚀  or  https://…/logo.png" />
-				{#if idea}
+				<span class="mb-1 block text-xs font-medium text-slate-400">Logo</span>
+				{#if idea && !native}
 					<div class="mt-2 flex flex-wrap items-center gap-3">
 						<label class="btn-ghost cursor-pointer py-1 text-xs">
 							<input
@@ -189,9 +188,9 @@
 								disabled={uploading}
 								onchange={pickLogo}
 							/>
-							{uploading ? 'Uploading…' : uploaded ? 'Replace image' : 'Upload image'}
+							{uploading ? 'Uploading…' : logo ? 'Replace image' : 'Upload image'}
 						</label>
-						{#if uploaded}
+						{#if logo}
 							<button
 								type="button"
 								class="text-xs text-slate-500 hover:text-rose-400"
@@ -209,7 +208,9 @@
 					{/if}
 				{:else}
 					<p class="mt-1.5 text-xs text-slate-500">
-						Create the idea first to upload an image.
+						{native
+							? "Upload an image on the website, or commit idea_logo.png to the idea's repo."
+							: 'Create the idea first to upload an image.'}
 					</p>
 				{/if}
 				{#if uploadError}<p class="mt-1.5 text-xs text-rose-300">{uploadError}</p>{/if}
@@ -240,12 +241,14 @@
 					<TodoList
 						ideaId={idea.id}
 						bind:todos
-						canEdit={idea.role !== 'viewer'}
 						repo={idea.github_repo}
 					/>
 				</div>
 			{/if}
 
+			{#if saveError}
+				<p class="text-sm text-rose-300" role="alert">Not saved: {saveError}</p>
+			{/if}
 			<div class="flex justify-end gap-2 pt-2">
 				<button type="button" class="btn-ghost" onclick={oncancel}>Cancel</button>
 				<button type="submit" class="btn-primary" disabled={saving || !title.trim()}>

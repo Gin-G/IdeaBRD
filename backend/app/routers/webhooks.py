@@ -2,15 +2,14 @@
 
 Everything else in this app pulls. Opening a tile fetches IDEA.md and the
 issues behind its to-dos, which means a box ticked on GitHub sits there
-unnoticed until somebody happens to look — and on a board of tiles, "happens to
-look" can be weeks. A webhook closes that gap: GitHub tells us, we write it
-down, and the change goes out over the WebSocket the app is already holding
-open, so an issue closed on a phone reaches an open board in a second.
+unnoticed until somebody happens to look. A webhook closes that gap for a board
+that is open: GitHub tells us, we look again, and the page hears about it over
+the WebSocket it is already holding, so an issue closed on a phone reaches an
+open board in a second. With nobody signed in there is nothing to do, because
+nothing is stored: whoever comes next reads git as it is then.
 
-Only the two events that can change a tile are handled — ``issues`` and
-``issue_comment`` for the to-dos behind it, ``push`` for IDEA.md and the logo —
-and each one is applied to *every* idea that links the repo, since two people
-may each have a tile pointing at it.
+Only what can change a tile is handled: ``issues`` and ``issue_comment`` for the
+to-dos behind it, ``push`` for IDEA.md, the logo and the board repo itself.
 
 The endpoint is public by necessity, so the payload is authenticated the only
 way GitHub offers: an HMAC of the raw body under a shared secret. Without a
@@ -24,21 +23,16 @@ from __future__ import annotations
 import hashlib
 import hmac
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
-from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from fastapi import APIRouter, Header, HTTPException, Request, status
 
-from app.access import idea_member_ids
+from app import linked, sessions
 from app.config import settings
-from app.db import get_session
-from app.dualwrite import after_idea_change
-from app.github import GitHubError, issue_from_payload
-from app.gitsync import apply_issue, sync_pull
-from app.models import Idea, Todo, User
-from app.realtime import notify_idea
+from app.github import issue_from_payload
+from app.realtime import notify_board, notify_idea
 from app.repo_ref import InvalidRepoRef, normalize_repo
 from app.schemas import WebhookResult
+from app.sessions import Session
+from app.store import cached_board, id_for
 
 router = APIRouter(prefix="/api/webhooks", tags=["webhooks"])
 
@@ -93,60 +87,45 @@ def _repo_of(payload: dict) -> str | None:
         return None
 
 
-async def _ideas_for(session: AsyncSession, repo: str) -> list[Idea]:
-    """Every idea linking this repo — one webhook can change several boards.
-
-    To-dos come along eagerly: a push handler renders the idea, and a lazy
-    load of the collection from inside async code has nowhere to run.
-    """
+def _people() -> list[Session]:
+    """One session per person and board. Two browsers share their caches."""
     return list(
-        (
-            await session.execute(
-                select(Idea)
-                .where(Idea.github_repo == repo)
-                .options(selectinload(Idea.todos))
-            )
-        )
-        .scalars()
-        .all()
+        {
+            (s.login.lower(), s.board_repo.lower()): s
+            for s in sessions.signed_in()
+            if s.board_repo
+        }.values()
     )
 
 
-async def _handle_issue(session: AsyncSession, repo: str, payload: dict) -> list[int]:
-    """Apply an issue event to every to-do bound to that issue. Returns idea ids."""
+def _ideas_on(s: Session, repo: str) -> list[int]:
+    """Ideas on this person's board, as last read, that live in ``repo``."""
+    board = cached_board(s.board_repo or "", s.board_branch)
+    if board is None:
+        return []
+    return [
+        id_for(t.slug) for t in board.tiles if (t.file.repo or "").lower() == repo.lower()
+    ]
+
+
+async def _handle_issue(repo: str, payload: dict) -> int:
+    """Note what an issue now says, for everyone with a tile on its repo."""
     data = payload.get("issue") or {}
     if "number" not in data:
-        return []
+        return 0
     issue = issue_from_payload(data)
-    deleted = payload.get("action") == "deleted"
-    touched: list[int] = []
-    for idea in await _ideas_for(session, repo):
-        todos = (
-            (
-                await session.execute(
-                    select(Todo).where(
-                        Todo.idea_id == idea.id,
-                        Todo.github_issue_number == issue.number,
-                    )
-                )
-            )
-            .scalars()
-            .all()
-        )
-        for todo in todos:
-            if deleted:
-                # The issue is gone, so nothing owns this item's text and state
-                # any more; it survives as the plain to-do it started as rather
-                # than vanishing along with the issue.
-                todo.github_issue_number = None
-                todo.github_issue_url = None
-                todo.github_issue_labels = None
-                todo.github_issue_assignee = None
-                todo.github_issue_comments = None
-            else:
-                apply_issue(todo, issue, repo)
-            if idea.id not in touched:
-                touched.append(idea.id)
+    touched = 0
+    for s in _people():
+        ideas = _ideas_on(s, repo)
+        if not ideas:
+            continue
+        if payload.get("action") == "deleted":
+            linked.forget_issue(s.login, repo, issue.number)
+        else:
+            linked.remember_issue(s.login, repo, issue)
+        for idea_id in ideas:
+            await notify_idea(s.login, idea_id)
+        touched += len(ideas)
     return touched
 
 
@@ -162,31 +141,36 @@ def _touches_tile(payload: dict) -> bool:
     return False
 
 
-async def _handle_push(session: AsyncSession, repo: str, payload: dict) -> list[int]:
-    """Pull IDEA.md and the logo for ideas whose repo just changed.
+async def _handle_push(repo: str, payload: dict) -> int:
+    """Look again at a repo that was pushed to, and say so if a tile moved.
 
-    Only for a push that actually touched them, and only on the repo's default
-    branch: a tile follows the branch it is read from, and adopting a feature
-    branch's IDEA.md would make the board show work that isn't merged.
+    Only the default branch: adopting a feature branch's IDEA.md would make the
+    board show work that isn't merged.
     """
-    if not _touches_tile(payload):
-        return []
     default = (payload.get("repository") or {}).get("default_branch") or "main"
     if payload.get("ref") not in (None, f"refs/heads/{default}"):
-        return []
-    touched: list[int] = []
-    for idea in await _ideas_for(session, repo):
-        owner = await session.get(User, idea.user_id)
-        if owner is None:
+        return 0
+    touched = 0
+    for s in _people():
+        if (s.board_repo or "").lower() == repo.lower():
+            board = cached_board(s.board_repo or "", s.board_branch)
+            # Our own commits come back as pushes too, and are already shown.
+            if board is None or board.commit != payload.get("after"):
+                await notify_board(s.login)
+                touched += 1
+        ideas = _ideas_on(s, repo) if _touches_tile(payload) else []
+        if not ideas:
             continue
-        try:
-            # The owner stands in for the acting user: a push has no session
-            # behind it, and the owner's token is the one the tile syncs with.
-            state = await sync_pull(session, idea, owner)
-        except GitHubError:
+        before = linked.known(s.login, repo)
+        now = await linked.read(s.login, repo, token=s.token, fresh=True)
+        if now.error or (
+            before is not None
+            and (before.sha, before.logo_sha) == (now.sha, now.logo_sha)
+        ):
             continue
-        if state.changed:
-            touched.append(idea.id)
+        for idea_id in ideas:
+            await notify_idea(s.login, idea_id)
+        touched += len(ideas)
     return touched
 
 
@@ -195,7 +179,6 @@ async def github_webhook(
     request: Request,
     x_github_event: str = Header(default=""),
     x_hub_signature_256: str | None = Header(default=None),
-    session: AsyncSession = Depends(get_session),
 ):
     """Receive a GitHub webhook and push what it changed to open boards."""
     body = await request.body()
@@ -215,20 +198,12 @@ async def github_webhook(
         return WebhookResult(event=x_github_event)
 
     action = payload.get("action")
-    ideas: list[int] = []
-    if x_github_event == "issues" and action in ISSUE_ACTIONS:
-        ideas = await _handle_issue(session, repo, payload)
-    elif x_github_event == "issue_comment" and action in COMMENT_ACTIONS:
-        ideas = await _handle_issue(session, repo, payload)
+    if (x_github_event == "issues" and action in ISSUE_ACTIONS) or (
+        x_github_event == "issue_comment" and action in COMMENT_ACTIONS
+    ):
+        ideas = await _handle_issue(repo, payload)
     elif x_github_event == "push":
-        ideas = await _handle_push(session, repo, payload)
+        ideas = await _handle_push(repo, payload)
     else:
         return WebhookResult(event=x_github_event)
-
-    await session.commit()
-    for idea_id in ideas:
-        await notify_idea(session, idea_id, "updated")
-        # A change that arrived from GitHub still leaves the board repo behind,
-        # so it is dual-written like any other.
-        await after_idea_change(session, await idea_member_ids(session, idea_id))
-    return WebhookResult(event=x_github_event, handled=True, ideas=len(ideas))
+    return WebhookResult(event=x_github_event, handled=True, ideas=ideas)

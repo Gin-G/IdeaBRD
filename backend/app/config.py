@@ -1,6 +1,5 @@
 from functools import lru_cache
 
-from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -9,45 +8,25 @@ class Settings(BaseSettings):
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
-    # Database
-    database_url: str = "postgresql+asyncpg://ideabrd:ideabrd@localhost:5432/ideabrd"
-
-    @field_validator("database_url")
-    @classmethod
-    def _ensure_async_driver(cls, v: str) -> str:
-        """Accept CloudNativePG's plain libpq URI and force the asyncpg driver.
-
-        CNPG's generated `uri` looks like ``postgresql://user:pass@host:5432/db``;
-        SQLAlchemy's async engine needs the ``postgresql+asyncpg://`` scheme.
-        """
-        if v.startswith("postgresql+"):
-            return v
-        if v.startswith("postgresql://"):
-            return "postgresql+asyncpg://" + v[len("postgresql://") :]
-        if v.startswith("postgres://"):
-            return "postgresql+asyncpg://" + v[len("postgres://") :]
-        return v
-
     # Session cookie signing secret
     session_secret: str = "dev-insecure-session-secret-change-me"
     cookie_secure: bool = False
 
-    # Google OIDC
-    google_client_id: str = ""
-    google_client_secret: str = ""
-    oauth_redirect_url: str = "http://localhost:8000/api/auth/callback"
-    google_metadata_url: str = (
-        "https://accounts.google.com/.well-known/openid-configuration"
-    )
+    # The board this server is for, as "owner/name". Its owner gets it without
+    # choosing, and their public page can be read when they aren't signed in.
+    # Optional: without it, "<login>/ideabrd-board" is tried at sign-in.
+    board_repo: str = ""
 
-    # Mirror every board change into the board repo in the background. The
-    # database stays authoritative; this is the copy earning its trust.
-    board_dual_write: bool = True
+    # Local development only: sign everyone in as whoever GITHUB_TOKEN belongs
+    # to. Has to be asked for by name. Inferring it from a missing OAuth app
+    # would turn a lost secret into an open door.
+    dev_login: bool = False
 
     # Where to send the browser after a successful login (the SPA origin)
     frontend_url: str = "http://localhost:5173"
 
-    # GitHub — shared PAT (fallback for live repo data when a user has no GitHub login)
+    # A token of the server's own. Only used for board_repo's public page while
+    # its owner isn't signed in, and for dev_login.
     github_token: str = ""
     github_api_base: str = "https://api.github.com"
 
@@ -63,11 +42,6 @@ class Settings(BaseSettings):
     # read:org only lists the organisations a board could be created in; a
     # token granted before it was asked for keeps working, minus that list.
     github_scope: str = "read:user user:email repo read:org"
-
-    @property
-    def auth_enabled(self) -> bool:
-        """True when Google OIDC is configured. When false, a dev login is used instead."""
-        return bool(self.google_client_id and self.google_client_secret)
 
     @property
     def github_oauth_enabled(self) -> bool:

@@ -1,70 +1,88 @@
 from __future__ import annotations
 
+import base64
+import json
 import os
 
 # Configure the app for tests BEFORE importing it.
-os.environ["DATABASE_URL"] = "sqlite+aiosqlite:///./test_ideabrd.db"
 os.environ["SESSION_SECRET"] = "test-secret"
-os.environ.pop("GOOGLE_CLIENT_ID", None)
-os.environ.pop("GOOGLE_CLIENT_SECRET", None)
+for name in ("GITHUB_TOKEN", "GITHUB_CLIENT_ID", "GITHUB_CLIENT_SECRET", "BOARD_REPO", "DEV_LOGIN"):
+    os.environ.pop(name, None)
 
-import pytest  # noqa: E402
-import pytest_asyncio  # noqa: E402
-from httpx import ASGITransport, AsyncClient  # noqa: E402
+import itsdangerous
+import pytest
+import respx
+from httpx import ASGITransport, AsyncClient
 
-from app.auth import get_current_user  # noqa: E402
-from app.db import Base, engine  # noqa: E402
-from app.main import app  # noqa: E402
-from app.models import User  # noqa: E402
+from app import github, linked, sessions, store
+from app.boardrepo import MARKER_FILE
+from app.main import app
+from app.routers import auth as auth_router
+from app.routers import public
+from app.sessions import Session
+from tests.fakegithub import FakeGitHub
+
+BOARD = "octocat/ideabrd-board"
 
 
-@pytest_asyncio.fixture
-async def db():
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.drop_all)
-        await conn.run_sync(Base.metadata.create_all)
+@pytest.fixture(autouse=True)
+def _forget_everything():
+    def forget():
+        for module in (github, linked, store, public):
+            module.clear_cache()
+        sessions.clear()
+        auth_router._handoffs.clear()
+
+    forget()
     yield
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.drop_all)
-
-
-@pytest_asyncio.fixture
-async def users(db):
-    """Create two users; return their ids."""
-    from app.db import SessionLocal
-
-    async with SessionLocal() as s:
-        a = User(email="a@example.com", name="A")
-        b = User(email="b@example.com", name="B")
-        s.add_all([a, b])
-        await s.commit()
-        await s.refresh(a)
-        await s.refresh(b)
-        return {"a": a.id, "b": b.id}
-
-
-def client_as(user_id: int) -> AsyncClient:
-    """An HTTP client whose requests are authenticated as the given user."""
-
-    async def override():
-        from app.db import SessionLocal
-
-        async with SessionLocal() as s:
-            return await s.get(User, user_id)
-
-    app.dependency_overrides[get_current_user] = override
-    transport = ASGITransport(app=app)
-    return AsyncClient(transport=transport, base_url="http://test")
+    forget()
 
 
 @pytest.fixture
-def make_client():
-    yield client_as
-    app.dependency_overrides.clear()
+def gh():
+    """GitHub, with nothing in it."""
+    fake = FakeGitHub()
+    with respx.mock(assert_all_called=False) as router:
+        fake.install(router)
+        yield fake
 
 
-@pytest_asyncio.fixture
-async def anon_client(db):
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as c:
+@pytest.fixture
+def board(gh):
+    """octocat's board repo, empty but marked as a board."""
+    return gh.add(BOARD, {MARKER_FILE: store.marker_content()})
+
+
+def cookie_for(data: dict) -> str:
+    signer = itsdangerous.TimestampSigner("test-secret")
+    return signer.sign(base64.b64encode(json.dumps(data).encode())).decode()
+
+
+def client_for(session: Session | None = None, **cookie) -> AsyncClient:
+    """An HTTP client carrying a real signed cookie, not an overridden dependency."""
+    data = dict(cookie)
+    if session is not None:
+        data["sid"] = sessions.create(session)
+    return AsyncClient(
+        transport=ASGITransport(app=app),
+        base_url="http://test",
+        cookies={"session": cookie_for(data)} if data else None,
+    )
+
+
+@pytest.fixture
+def me(gh):
+    return Session(login="octocat", token="tok", name="Octo Cat", board_repo=BOARD)
+
+
+@pytest.fixture
+async def client(me, board):
+    """octocat, signed in, with a board."""
+    async with client_for(me) as c:
+        yield c
+
+
+@pytest.fixture
+async def anon(gh):
+    async with client_for() as c:
         yield c

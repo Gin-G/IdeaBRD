@@ -3,10 +3,8 @@ import type {
 	BoardOwners,
 	Idea,
 	IdeaSummary,
-	Identity,
 	ImportedIssues,
 	Providers,
-	PublishResult,
 	Status,
 	Todo,
 	User
@@ -20,7 +18,7 @@ import { Auth, Board as BoardPlugin, type NativeTile } from './plugins';
  * The Android app runs the same pages as the browser build, so rather than
  * teaching every component about two worlds, this implements the same surface
  * the HTTP client exposes and is swapped in for it (see `$lib/api`). A tile
- * doesn't know whether its notes came from Postgres or from a checkout, and it
+ * doesn't know whether its notes came over the API or from a checkout, and it
  * shouldn't have to.
  *
  * Two things are genuinely different and worth understanding:
@@ -30,15 +28,11 @@ import { Auth, Board as BoardPlugin, type NativeTile } from './plugins';
  * conflict on. Ids are therefore hashed from the slug: stable across restarts,
  * stable across devices, and never written anywhere.
  *
- * **Some things are simply not here.** Collaborators, invitations and issue
- * promotion are server features that assume an account system. Rather than
- * failing obscurely, they say so: on a git-only board, sharing an idea means
- * giving it a repository and adding people to that.
+ * **Some things are simply not here.** The live GitHub panels and logo uploads
+ * go through the server. Rather than failing obscurely, they say so.
  */
 
-const NOT_ON_DEVICE =
-	'Not available on the git-only board. Sharing here means giving the idea its ' +
-	'own repository and adding people to it on GitHub.';
+const NOT_ON_DEVICE = 'Not available in the app yet. Use the website for this.';
 
 function unavailable(): never {
 	throw new Error(NOT_ON_DEVICE);
@@ -126,23 +120,16 @@ function toSummary(tile: NativeTile): IdeaSummary {
 		public: tile.public ?? false,
 		logo_url: logoUrl(tile.logo),
 		github_repo: tile.repo,
-		position: 0,
-		role: 'owner',
-		shared: false,
-		has_collaborators: false,
-		owner: null
+		position: 0
 	};
 }
 
 function toIdea(tile: NativeTile): Idea {
-	const now = new Date().toISOString();
 	return {
 		...toSummary(tile),
 		notes: tile.notes,
 		site: tile.site ?? null,
 		site_public: tile.sitePublic ?? false,
-		created_at: now,
-		updated_at: now,
 		todos: toTodos(tile),
 		git_synced_at: null,
 		git_sync_error: null,
@@ -176,7 +163,7 @@ async function readTodos(slug: string): Promise<Todo[]> {
 }
 
 export const nativeApi = {
-	providers: async (): Promise<Providers> => ({ google: false, github: true, dev: false }),
+	providers: async (): Promise<Providers> => ({ github: true, dev: false }),
 
 	me: async (): Promise<User> => {
 		const status = await Auth.status();
@@ -186,28 +173,13 @@ export const nativeApi = {
 			throw Object.assign(new Error('Not authenticated'), { status: 401 });
 		}
 		return {
-			id: 1,
+			login: status.login ?? 'local',
 			email: status.login ? `${status.login}@users.noreply.github.com` : 'local',
 			name: status.login,
 			avatar_url: status.login ? `https://github.com/${status.login}.png` : null
 		};
 	},
 
-	identities: async (): Promise<Identity[]> => {
-		const status = await Auth.status();
-		return status.authenticated
-			? [
-					{
-						provider: 'github',
-						email: null,
-						github_login: status.login,
-						has_repo_token: true
-					}
-				]
-			: [];
-	},
-
-	unlinkIdentity: async () => Auth.signOut(),
 	logout: async () => {
 		await Auth.signOut();
 		return { ok: true };
@@ -366,13 +338,7 @@ export const nativeApi = {
 		return {
 			board_repo: status.repo,
 			board_branch: status.branch,
-			board_commit_sha: null,
-			board_published_at: null,
-			sync: {
-				pending: (status.unsynced ?? 0) > 0,
-				last_error: null,
-				last_commit_sha: null
-			}
+			board_commit_sha: null
 		};
 	},
 
@@ -382,44 +348,10 @@ export const nativeApi = {
 		return nativeApi.board();
 	},
 
-	/** Publishing on the device is syncing: commit, merge, push. */
-	publishBoard: async (): Promise<PublishResult> => {
-		const result = await BoardPlugin.sync();
-		return {
-			committed: true,
-			commit_sha: null,
-			written: result.merged,
-			removed: [],
-			needs_opt_in: false,
-			moved: false,
-			head_sha: null,
-			error: null
-		};
-	},
-
-	boardStatus: async (): Promise<PublishResult> => {
-		const status = await BoardPlugin.status();
-		return {
-			committed: false,
-			commit_sha: null,
-			written: [],
-			removed: [],
-			needs_opt_in: false,
-			moved: false,
-			head_sha: null,
-			error: (status.unsynced ?? 0) > 0 ? `${status.unsynced} commits not pushed yet` : null
-		};
-	},
-
-	// Server features with no meaning on a git-only board.
+	// Only the server does these.
 	github: unavailable,
 	pulls: unavailable,
 	uploadLogo: unavailable,
 	deleteLogo: unavailable,
-	initBoard: unavailable,
-	reconcileBoard: unavailable,
-	listCollaborators: unavailable,
-	invite: unavailable,
-	removeCollaborator: unavailable,
-	cancelInvite: unavailable
+	initBoard: unavailable
 };

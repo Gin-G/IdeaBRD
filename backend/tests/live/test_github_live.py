@@ -27,19 +27,20 @@ import time
 
 import pytest
 
+from app import store
 from app.github import (
     create_issue,
     delete_file,
     delete_repo,
     get_file,
-    get_tree,
     list_issues,
     list_pulls,
     put_file,
     update_issue,
 )
-from app.publisher import publish_board
-from app.reconcile import reconcile_board
+from app.sessions import Session
+from app.store import read_board
+from tests.conftest import client_for
 
 TOKEN = os.environ.get("IDEABRD_GITHUB_TOKEN", "")
 ORG = os.environ.get("IDEABRD_GITHUB_ORG") or None
@@ -89,7 +90,7 @@ async def throwaway_repo():
         # not a reason to fail a suite that has already done its job.
         try:
             await delete_repo(full_name, token=TOKEN)
-        except Exception as exc:  # noqa: BLE001 - reported, not handled
+        except Exception as exc:
             print(
                 f"\nCould not delete {full_name}: {exc}\n"
                 f"Delete it by hand, or give the token the `delete_repo` scope.",
@@ -97,46 +98,42 @@ async def throwaway_repo():
 
 
 @pytest.mark.asyncio
-async def test_a_board_publishes_into_a_fresh_repo(users, throwaway_repo):
-    """The whole publish path, on a repo GitHub only just made."""
-    from app.db import SessionLocal
-    from app.models import Idea, Identity, User
-
+async def test_an_idea_lives_its_life_in_a_fresh_repo(throwaway_repo):
+    """The API's whole write path, on a repo GitHub only just made."""
     full_name, branch = throwaway_repo
-    async with SessionLocal() as session:
-        user = await session.get(User, users["a"])
-        user.board_repo, user.board_branch = full_name, branch
-        session.add(
-            Identity(
-                user_id=user.id,
-                provider="github",
-                subject="live",
-                github_token=TOKEN,
-            )
+    me = Session(login=full_name.split("/")[0], token=TOKEN)
+    async with client_for(me) as client:
+        r = await client.put("/api/board", json={"board_repo": full_name, "opt_in": True})
+        assert r.status_code == 200, r.text
+
+        made = (await client.post("/api/ideas", json={"title": "Live one", "notes": "first"})).json()
+        other = (await client.post("/api/ideas", json={"title": "Live two"})).json()
+        todo = (await client.post(f"/api/ideas/{made['id']}/todos", json={"text": "try"})).json()
+        assert (await client.patch(f"/api/todos/{todo['id']}", json={"done": True})).json()["done"]
+        await client.patch(f"/api/ideas/{made['id']}", json={"progress": 40})
+        await client.patch(
+            "/api/ideas/reorder",
+            json=[{"id": other["id"], "position": 0}, {"id": made["id"], "position": 1}],
         )
-        session.add(Idea(user_id=user.id, title="Live one", notes="first", position=0))
-        session.add(Idea(user_id=user.id, title="Live two", notes="second", position=1))
-        await session.commit()
+        r = await client.put(
+            f"/api/ideas/{made['id']}/logo", files={"file": ("a.png", b"not-really", "image/png")}
+        )
+        assert (await client.get(r.json()["logo_url"])).content == b"not-really"
 
-        result = await publish_board(session, user, opt_in=True)
-        assert result.error is None, result.error
-        assert result.committed is True
+        # Read back with nothing remembered, rather than trusting the writer.
+        store.clear_cache()
+        listed = await _eventually(
+            lambda: read_board(full_name, branch, token=TOKEN),
+            until=lambda b: b.by_slug("live-one") and b.by_slug("live-one").logo_sha,
+            what="the board to be readable",
+        )
+        assert [t.slug for t in listed.tiles] == ["live-two", "live-one"]
+        file = listed.by_slug("live-one").file
+        assert (file.notes, file.progress, file.todos[0].done) == ("first", 40, True)
 
-        # Read it back through the trees API rather than trusting the writer.
-        tree = await get_tree(full_name, result.commit_sha, token=TOKEN)
-        assert "ideas/live-one/IDEA.md" in tree
-        assert "ideas/live-two/IDEA.md" in tree
-        assert ".ideabrd" in tree
-
-        found = await get_file(full_name, "ideas/live-one/IDEA.md", token=TOKEN)
-        assert found is not None and "# Live one" in found[0]
-
-        # An unchanged board publishes nothing at all.
-        again = await publish_board(session, user)
-        assert again.committed is False and again.error is None
-
-        report = await reconcile_board(session, user)
-        assert report.in_sync is True, [vars(e) for e in report.entries]
+        assert (await client.delete(f"/api/ideas/{other['id']}")).status_code == 204
+        ideas = (await client.get("/api/ideas")).json()
+        assert [i["title"] for i in ideas] == ["Live one"]
 
 
 @pytest.mark.asyncio

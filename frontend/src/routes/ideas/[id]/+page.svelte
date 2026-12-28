@@ -15,7 +15,6 @@
 	import NativeRepoPanel from '$lib/components/NativeRepoPanel.svelte';
 	import { isNative } from '$lib/native/plugins';
 	import IdeaModal from '$lib/components/IdeaModal.svelte';
-	import CollaboratorsPanel from '$lib/components/CollaboratorsPanel.svelte';
 
 	const id = $derived(Number($page.params.id));
 
@@ -23,15 +22,14 @@
 	let loading = $state(true);
 	let error = $state('');
 	let editing = $state(false);
-	let sharing = $state(false);
 	let savedAt = $state(0);
+	// Git is the only copy, so an edit that didn't reach it has to be said out loud.
+	let saveError = $state('');
 
 	// Avoid clobbering an in-progress text edit when a live update arrives.
 	let typing = $state(false);
 	let pendingReload = $state(false);
 
-	const canEdit = $derived(idea?.role === 'owner' || idea?.role === 'editor');
-	const isOwner = $derived(idea?.role === 'owner');
 	// On the device the board is git, so a linked idea gets its own panel: the
 	// stars-and-forks and pull-request panels are live API reads, and there is
 	// no server to read them through.
@@ -61,40 +59,52 @@
 		}
 	}
 
-	async function patch(data: Partial<Idea>) {
+	async function save(data: Partial<Idea>) {
 		if (!idea) return;
 		idea = await api.updateIdea(idea.id, data);
 		savedAt = Date.now();
+		saveError = '';
+	}
+
+	/** Save, or say why not. What was typed stays on the page either way. */
+	async function patch(data: Partial<Idea>): Promise<boolean> {
+		try {
+			await save(data);
+			return true;
+		} catch (e) {
+			savedAt = 0;
+			saveError = e instanceof Error ? e.message : 'Something went wrong';
+			return false;
+		}
 	}
 
 	function startTyping() {
 		typing = true;
 	}
 	async function stopTyping(data: Partial<Idea>) {
-		await patch(data);
+		const saved = await patch(data);
 		typing = false;
-		if (pendingReload) {
+		// Reloading over text that wasn't saved would throw it away.
+		if (saved && pendingReload) {
 			pendingReload = false;
 			load();
 		}
 	}
 
 	async function saveMeta(data: Partial<Idea>) {
-		await patch(data);
+		await save(data); // the form shows a failure itself, and stays open
 		editing = false;
 	}
 
 	async function remove() {
 		if (!idea) return;
 		if (!confirm(`Delete "${idea.title}"? This cannot be undone.`)) return;
-		await api.deleteIdea(idea.id);
-		goto('/');
-	}
-
-	async function leave() {
-		if (!idea) return;
-		const me = await api.me();
-		await api.removeCollaborator(idea.id, me.id);
+		try {
+			await api.deleteIdea(idea.id);
+		} catch (e) {
+			saveError = e instanceof Error ? e.message : 'Something went wrong';
+			return;
+		}
 		goto('/');
 	}
 
@@ -114,21 +124,17 @@
 {:else if error}
 	<div class="card p-6 text-rose-300">{error}</div>
 {:else if idea}
-	{#if idea.shared && idea.owner}
+	{#if saveError}
 		<div
-			class="mb-4 flex items-center gap-2 rounded-xl border border-indigo-500/20 bg-indigo-500/10 px-4 py-2.5 text-sm text-indigo-200"
+			class="card mb-4 border-rose-500/30 p-4 text-sm text-rose-300"
+			role="alert"
 		>
-			{#if idea.owner.avatar_url}
-				<img src={idea.owner.avatar_url} alt="" class="h-5 w-5 rounded-full" />
-			{/if}
-			Shared with you by {idea.owner.name || idea.owner.email}
-			<span class="rounded-full bg-white/10 px-2 py-0.5 text-xs capitalize">{idea.role}</span>
+			Not saved: {saveError}
 		</div>
 	{/if}
 
-	<!-- Single column unless there's a repo to show alongside — or an offer to
-	     give the idea one, which is the same column's job. -->
-	<div class="grid gap-6 {idea.github_repo || isOwner ? 'lg:grid-cols-[1fr,20rem]' : ''}">
+	<!-- The side column shows the idea's repo, or offers to give it one. -->
+	<div class="grid gap-6 lg:grid-cols-[1fr,20rem]">
 		<!-- Main column -->
 		<div class="space-y-6">
 			<div class="card p-6">
@@ -136,67 +142,45 @@
 					<TileLogo logo={idea.logo_url} title={idea.title} color={idea.color} size="lg" />
 					<div class="min-w-0 flex-1">
 						<input
-							class="w-full bg-transparent text-2xl font-extrabold tracking-tight text-slate-100 focus:outline-none disabled:opacity-100"
+							class="w-full bg-transparent text-2xl font-extrabold tracking-tight text-slate-100 focus:outline-none"
 							bind:value={idea.title}
-							disabled={!canEdit}
 							onfocus={startTyping}
 							onblur={() => stopTyping({ title: idea!.title })}
 						/>
 						<div class="mt-2 flex flex-wrap items-center gap-2">
 							{#each STATUSES as s}
 								<button
-									disabled={!canEdit}
 									class="rounded-full px-2.5 py-0.5 text-xs font-semibold capitalize transition {idea
 										.status === s.value
 										? 'bg-indigo-500 text-white'
-										: 'bg-white/5 text-slate-400 hover:bg-white/10'} {canEdit
-										? ''
-										: 'cursor-default'}"
-									onclick={() => canEdit && patch({ status: s.value })}>{s.label}</button
+										: 'bg-white/5 text-slate-400 hover:bg-white/10'}"
+									onclick={() => patch({ status: s.value })}>{s.label}</button
 								>
 							{/each}
 						</div>
 					</div>
 					<div class="flex shrink-0 gap-2">
-						<button class="btn-ghost" onclick={() => (sharing = true)}>
-							<svg viewBox="0 0 20 20" class="h-4 w-4 fill-current" aria-hidden="true"
-								><path
-									d="M13 8a3 3 0 100-6 3 3 0 000 6zM7 8a3 3 0 100-6 3 3 0 000 6zM7 10c-2.7 0-5 1.3-5 3.5V16h10v-2.5C12 11.3 9.7 10 7 10zM13.5 10c-.4 0-.8 0-1.2.1 1 .9 1.7 2 1.7 3.4V16h4v-2.5c0-2.2-2-3.5-4.5-3.5z"
-								/></svg
-							>
-							Share
-						</button>
-						{#if canEdit}
-							<button class="btn-ghost" onclick={() => (editing = true)}>Edit</button>
-						{/if}
-						{#if isOwner}
-							<button class="btn-danger" onclick={remove}>Delete</button>
-						{:else}
-							<button class="btn-ghost" onclick={leave}>Leave</button>
-						{/if}
+						<button class="btn-ghost" onclick={() => (editing = true)}>Edit</button>
+						<button class="btn-danger" onclick={remove}>Delete</button>
 					</div>
 				</div>
 
 				<div class="mt-5">
 					<div class="mb-2 flex items-center justify-between text-sm">
 						<span class="font-medium text-slate-300">Progress: {idea.progress}%</span>
-						{#if canEdit}
-							<button class="text-xs text-indigo-300 hover:text-indigo-200" onclick={autoProgress}
-								>Set from to-dos</button
-							>
-						{/if}
+						<button class="text-xs text-indigo-300 hover:text-indigo-200" onclick={autoProgress}
+							>Set from to-dos</button
+						>
 					</div>
-					{#if canEdit}
-						<input
-							type="range"
-							min="0"
-							max="100"
-							step="5"
-							class="w-full accent-indigo-500"
-							bind:value={idea.progress}
-							onchange={() => patch({ progress: idea!.progress })}
-						/>
-					{/if}
+					<input
+						type="range"
+						min="0"
+						max="100"
+						step="5"
+						class="w-full accent-indigo-500"
+						bind:value={idea.progress}
+						onchange={() => patch({ progress: idea!.progress })}
+					/>
 					<ProgressBar value={idea.progress} color={idea.color} />
 				</div>
 			</div>
@@ -204,15 +188,14 @@
 			<div class="card p-6">
 				<h3 class="mb-3 font-semibold">Notes</h3>
 				<textarea
-					class="input min-h-[12rem] resize-y font-mono text-sm leading-relaxed disabled:opacity-100"
+					class="input min-h-[12rem] resize-y font-mono text-sm leading-relaxed"
 					bind:value={idea.notes}
-					disabled={!canEdit}
-					placeholder={canEdit ? 'Jot down anything — context, links, plans…' : 'No notes.'}
+					placeholder="Jot down anything — context, links, plans…"
 					onfocus={startTyping}
 					onblur={() => stopTyping({ notes: idea!.notes })}
 				></textarea>
 				{#if savedAt}
-					<p class="mt-2 text-xs text-slate-500">Saved · syncs live</p>
+					<p class="mt-2 text-xs text-slate-500">Saved to git</p>
 				{/if}
 			</div>
 
@@ -221,7 +204,6 @@
 				<TodoList
 					ideaId={idea.id}
 					bind:todos={idea.todos}
-					{canEdit}
 					repo={idea.github_repo}
 				/>
 			</div>
@@ -234,11 +216,11 @@
 			</div>
 		{:else if idea.github_repo}
 			<div class="space-y-6">
-				<GitSyncPanel {idea} {canEdit} onsynced={(updated) => (idea = updated)} />
+				<GitSyncPanel {idea} onsynced={(updated) => (idea = updated)} />
 				<GitHubPanel ideaId={idea.id} repo={idea.github_repo} />
 				<PullRequestsPanel ideaId={idea.id} repo={idea.github_repo} />
 			</div>
-		{:else if isOwner}
+		{:else}
 			<div class="space-y-6">
 				<IdeaRepoPanel {idea} oncreated={(updated) => (idea = updated)} />
 			</div>
@@ -253,8 +235,5 @@
 			ontodos={(todos) => idea && (idea.todos = todos)}
 			oncancel={() => (editing = false)}
 		/>
-	{/if}
-	{#if sharing}
-		<CollaboratorsPanel ideaId={idea.id} canManage={isOwner} onclose={() => (sharing = false)} />
 	{/if}
 {/if}

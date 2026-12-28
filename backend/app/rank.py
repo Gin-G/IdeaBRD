@@ -18,7 +18,7 @@ devices reordering different tiles merge without touching each other.
 Keys lengthen only when the space between two neighbours is exhausted, which
 takes repeatedly dropping tiles into the same slot. Ranks are compared as
 plain strings, never parsed as numbers, so ``"z" < "za"`` holds everywhere the
-board is read — Postgres, Python and the phone alike.
+board is read, on the server and on the phone alike.
 """
 
 from __future__ import annotations

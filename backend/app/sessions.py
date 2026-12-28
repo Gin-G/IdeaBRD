@@ -1,6 +1,6 @@
 """Who is signed in, held in memory and nowhere else.
 
-With the database gone there is no users table to look an id up in, so a
+There is no users table to look an id up in, so a
 session has to carry the identity itself: the GitHub login, the token that
 speaks for it, and which repository is their board.
 
@@ -28,6 +28,8 @@ import secrets
 import time
 from dataclasses import dataclass, field
 
+from app.ideafile import ParsedIdeaFile
+
 # A session nobody has used for this long is gone. Sessions rarely reach it —
 # the process usually goes first — but an abandoned one should not sit in
 # memory until it does.
@@ -43,7 +45,7 @@ class Session:
     """One signed-in person, for as long as this process lives."""
 
     login: str
-    token: str
+    token: str = field(repr=False)  # a traceback must not print it
     name: str | None = None
     email: str | None = None
     avatar_url: str | None = None
@@ -51,6 +53,10 @@ class Session:
     board_branch: str = "main"
     created: float = field(default_factory=time.monotonic)
     last_seen: float = field(default_factory=time.monotonic)
+    # slug -> the idea as this person was last shown it. An edit form sends
+    # every field back, touched or not; comparing with what was on screen is how
+    # an edit is told from an echo, and what lets two edits to the notes merge.
+    seen: dict[str, ParsedIdeaFile] = field(default_factory=dict)
 
 
 _sessions: dict[str, Session] = {}
@@ -108,6 +114,25 @@ def drop_login(login: str) -> int:
     for sid in theirs:
         del _sessions[sid]
     return len(theirs)
+
+
+def signed_in() -> list[Session]:
+    """Everyone with a live session. Several may be the same person."""
+    sweep()
+    return list(_sessions.values())
+
+
+def for_login(login: str) -> Session | None:
+    """A session for this person that has a board, newest first."""
+    wanted = login.lower()
+    return next(
+        (
+            s
+            for s in reversed(signed_in())
+            if s.login.lower() == wanted and s.board_repo
+        ),
+        None,
+    )
 
 
 def count() -> int:

@@ -2,17 +2,12 @@ import type {
 	PublicBoard,
 	Board,
 	BoardOwners,
-	Collaborator,
 	GitHubRepo,
 	Idea,
 	IdeaSummary,
-	Identity,
 	ImportedIssues,
 	Providers,
-	PublishResult,
 	PullRequest,
-	Reconcile,
-	Role,
 	Todo,
 	User
 } from './types';
@@ -123,21 +118,12 @@ export function redirectToLogin() {
 	window.location.href = `${BASE}/api/auth/login`;
 }
 
-export function redirectToGithubLogin() {
-	window.location.href = `${BASE}/api/auth/github/login`;
-}
-
-/** Link a GitHub account to the currently logged-in user. */
-export function connectGithub() {
-	window.location.href = `${BASE}/api/auth/github/login?connect=1`;
-}
+/** Sign in again, to pick up permissions granted since. */
+export const connectGithub = redirectToLogin;
 
 const httpApi = {
 	providers: () => request<Providers>('/api/auth/providers'),
 	me: () => request<User>('/api/auth/me'),
-	identities: () => request<Identity[]>('/api/auth/identities'),
-	unlinkIdentity: (provider: string) =>
-		request<void>(`/api/auth/identities/${provider}`, { method: 'DELETE' }),
 	logout: () => request<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
 
 	listIdeas: () => request<IdeaSummary[]>('/api/ideas'),
@@ -193,36 +179,18 @@ const httpApi = {
 
 	board: () => request<Board>('/api/board'),
 	boardOwners: () => request<BoardOwners>('/api/board/owners'),
-	/** Create a fresh repo for this board and publish into it. */
+	/** Create a repo and make it the board. */
 	initBoard: (name: string, org: string | null, isPrivate: boolean) =>
-		request<{ board: Board; publish: PublishResult }>('/api/board/init', {
+		request<Board>('/api/board/init', {
 			method: 'POST',
 			body: JSON.stringify({ name, org, private: isPrivate })
 		}),
-	setBoardRepo: (repo: string | null) =>
-		request<Board>('/api/board', { method: 'PUT', body: JSON.stringify({ board_repo: repo }) }),
-	/** What a publish would change, without changing anything. */
-	boardStatus: () => request<PublishResult>('/api/board/status'),
-	/** Write the board to its repo. optIn accepts a repo that holds other files;
-	 *  force accepts one that has moved since the last publish. */
-	publishBoard: (optIn = false, force = false) =>
-		request<PublishResult>(`/api/board/publish?opt_in=${optIn}&force=${force}`, {
-			method: 'POST'
-		}),
-	/** Every idea, as the database and the repo each have it. Read-only. */
-	reconcileBoard: () => request<Reconcile>('/api/board/reconcile'),
-
-	listCollaborators: (ideaId: number) =>
-		request<Collaborator[]>(`/api/ideas/${ideaId}/collaborators`),
-	invite: (ideaId: number, email: string, role: Role) =>
-		request<Collaborator>(`/api/ideas/${ideaId}/collaborators`, {
-			method: 'POST',
-			body: JSON.stringify({ email, role })
-		}),
-	removeCollaborator: (ideaId: number, userId: number) =>
-		request<void>(`/api/ideas/${ideaId}/collaborators/${userId}`, { method: 'DELETE' }),
-	cancelInvite: (ideaId: number, inviteId: number) =>
-		request<void>(`/api/ideas/${ideaId}/invitations/${inviteId}`, { method: 'DELETE' })
+	/** optIn accepts a repo that already holds files but isn't a board yet. */
+	setBoardRepo: (repo: string | null, optIn = false) =>
+		request<Board>('/api/board', {
+			method: 'PUT',
+			body: JSON.stringify({ board_repo: repo, opt_in: optIn })
+		})
 };
 
 /**

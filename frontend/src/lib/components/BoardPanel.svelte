@@ -1,9 +1,9 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { api, connectGithub, ApiError } from '$lib/api';
-	import type { Board, BoardOwner, PublishResult, Reconcile } from '$lib/types';
+	import type { Board, BoardOwner } from '$lib/types';
 
-	let { onclose, oninit }: { onclose: () => void; oninit?: () => void } = $props();
+	let { onclose }: { onclose: () => void } = $props();
 
 	let board = $state<Board | null>(null);
 	let owners = $state<BoardOwner[]>([]);
@@ -11,14 +11,8 @@
 	let loading = $state(true);
 	let busy = $state(false);
 	let error = $state('');
-	let result = $state<PublishResult | null>(null);
-	// What a publish would change right now. Null while unknown.
-	let pending = $state<PublishResult | null>(null);
-	let checking = $state(false);
-	// The database and the repo side by side. Only fetched when asked for: it
-	// reads every idea that differs, which is not a thing to do on every open.
-	let diff = $state<Reconcile | null>(null);
-	let comparing = $state(false);
+	// The repo named holds something else, and hasn't been agreed to yet.
+	let needsOptIn = $state(false);
 
 	// Creation form. The board is private by default: it is someone's notes.
 	let name = $state('ideabrd-board');
@@ -34,9 +28,6 @@
 		error = '';
 		try {
 			board = await api.board();
-			if (board.board_repo) {
-				checkPending();
-			}
 			if (!board.board_repo) {
 				const found = await api.boardOwners();
 				owners = found.owners;
@@ -44,110 +35,38 @@
 				owner = owners[0]?.login ?? '';
 			}
 		} catch (e) {
-			// No GitHub account yet is a prompt, not a failure.
 			error = e instanceof ApiError ? e.message : 'Could not load board settings';
 		} finally {
 			loading = false;
 		}
 	}
 
-	/** Ask the repo what is out of date. Never fatal: it is a nicety, not the board. */
-	async function checkPending() {
-		checking = true;
-		try {
-			pending = await api.boardStatus();
-		} catch {
-			pending = null;
-		} finally {
-			checking = false;
-		}
-	}
-
-	async function run<T>(fn: () => Promise<T>): Promise<T | undefined> {
+	async function run(call: () => Promise<Board>) {
 		busy = true;
 		error = '';
+		needsOptIn = false;
 		try {
-			return await fn();
+			board = await call();
 		} catch (e) {
-			error = e instanceof ApiError ? e.message : 'Something went wrong';
+			if (e instanceof ApiError && e.status === 409) needsOptIn = true;
+			else error = e instanceof ApiError ? e.message : 'Something went wrong';
 		} finally {
 			busy = false;
 		}
 	}
 
-	async function create() {
+	function create() {
 		const personal = owners.find((o) => o.login === owner)?.kind !== 'org';
-		const done = await run(() => api.initBoard(name.trim(), personal ? null : owner, isPrivate));
-		if (done) {
-			board = done.board;
-			result = done.publish;
-			oninit?.();
-			await checkPending();
-		}
+		return run(() => api.initBoard(name.trim(), personal ? null : owner, isPrivate));
 	}
 
-	async function link() {
-		const linked = await run(() => api.setBoardRepo(linkExisting.trim()));
-		if (linked) {
-			board = linked;
-			result = null;
-			await checkPending();
-		}
+	const link = (optIn = false) => run(() => api.setBoardRepo(linkExisting.trim(), optIn));
+
+	/** Look somewhere else. The repo itself is untouched. */
+	async function change() {
+		await run(() => api.setBoardRepo(null));
+		if (!error) await load();
 	}
-
-	async function publish(optIn = false, force = false) {
-		const done = await run(() => api.publishBoard(optIn, force));
-		if (done) {
-			result = done;
-			if (done.committed) {
-				board = await api.board();
-				diff = null;
-			}
-			await checkPending();
-		}
-	}
-
-	/** Read both copies and list what disagrees. Changes nothing. */
-	async function compare() {
-		comparing = true;
-		try {
-			diff = await api.reconcileBoard();
-		} catch (e) {
-			error = e instanceof ApiError ? e.message : 'Could not compare the repo';
-		} finally {
-			comparing = false;
-		}
-	}
-
-	const STATE_LABELS: Record<string, string> = {
-		same: 'matches',
-		differs: 'differs',
-		missing_in_repo: 'not in the repo',
-		missing_in_board: 'only in the repo'
-	};
-
-	async function unlink() {
-		const cleared = await run(() => api.setBoardRepo(null));
-		if (cleared) {
-			board = cleared;
-			result = null;
-			pending = null;
-			await load();
-		}
-	}
-
-	const needsGithub = $derived(error.includes('GitHub account'));
-	const changed = $derived((result?.written.length ?? 0) + (result?.removed.length ?? 0));
-	const outstanding = $derived((pending?.written.length ?? 0) + (pending?.removed.length ?? 0));
-	// Edits reach the repo on their own now, so "out of date" usually means a
-	// background publish is still in flight or has failed — worth saying either
-	// way, rather than offering a button with no hint whether it does anything.
-	const upToDate = $derived(pending !== null && outstanding === 0);
-	// Someone committed to the board repo directly. Publishing would rebuild
-	// every file the board owns from our copy, so it is refused until asked
-	// for again — with the difference in front of the person asking.
-	const moved = $derived(Boolean(pending?.moved || result?.moved));
-	const syncError = $derived(board?.sync?.last_error ?? '');
 </script>
 
 <div
@@ -164,20 +83,14 @@
 		</div>
 
 		<p class="mb-4 text-sm text-slate-400">
-			Your whole board, kept in a git repo as files — one directory per idea. Every change is
-			written here in the background; the database is still the source of truth, and this is the
-			copy earning the right to replace it.
+			Your board is a git repo, with one directory per idea. Everything you change here is a commit
+			there, and anything you commit there shows up here.
 		</p>
 
 		{#if loading}
 			<div class="h-32 animate-pulse rounded-lg bg-white/5"></div>
-		{:else if needsGithub}
-			<div class="rounded-lg border border-white/10 bg-white/5 p-4 text-sm">
-				<p class="mb-3 text-slate-300">Connect GitHub to give your board a repo.</p>
-				<button class="btn-primary" onclick={connectGithub}>Connect GitHub</button>
-			</div>
 		{:else if board?.board_repo}
-			<div class="mb-4 rounded-lg border border-white/10 bg-white/5 p-4">
+			<div class="rounded-lg border border-white/10 bg-white/5 p-4">
 				<div class="flex items-center justify-between gap-3">
 					<div class="min-w-0">
 						<a
@@ -186,140 +99,15 @@
 							target="_blank"
 							rel="noreferrer">{board.board_repo}</a
 						>
-						<p class="mt-1 text-xs text-slate-500">
-							{#if board.board_published_at}
-								Published {new Date(board.board_published_at).toLocaleString()}
-							{:else}
-								Never published
-							{/if}
-						</p>
+						{#if board.board_commit_sha}
+							<p class="mt-1 text-xs text-slate-500">
+								At commit <span class="font-mono">{board.board_commit_sha.slice(0, 7)}</span>
+							</p>
+						{/if}
 					</div>
-					<button class="btn-ghost" onclick={unlink} disabled={busy}>Unlink</button>
+					<button class="btn-ghost" onclick={change} disabled={busy}>Change</button>
 				</div>
 			</div>
-
-			<div class="mb-3 flex items-center justify-between gap-3 text-sm">
-				<span class="text-slate-400">
-					{#if checking}
-						Checking the repo…
-					{:else if upToDate}
-						Up to date with the board
-					{:else if pending}
-						{outstanding}
-						{outstanding === 1 ? 'file' : 'files'} out of date
-					{:else}
-						Couldn't reach the repo
-					{/if}
-				</span>
-				<div class="flex gap-3">
-					<button
-						class="text-xs text-slate-500 hover:text-slate-300"
-						onclick={compare}
-						disabled={comparing || busy}>{comparing ? 'Comparing…' : 'Compare'}</button
-					>
-					<button
-						class="text-xs text-slate-500 hover:text-slate-300"
-						onclick={checkPending}
-						disabled={checking || busy}>Re-check</button
-					>
-				</div>
-			</div>
-
-			{#if syncError}
-				<p class="mb-3 rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-200">
-					{syncError}
-				</p>
-			{/if}
-
-			<button
-				class="btn-primary w-full"
-				onclick={() => publish(false, moved)}
-				disabled={busy || checking || (upToDate && !moved)}
-			>
-				{#if busy}
-					Publishing…
-				{:else if moved}
-					Publish over the repo's own commits
-				{:else if upToDate}
-					Nothing to publish
-				{:else if pending}
-					Publish {outstanding}
-					{outstanding === 1 ? 'change' : 'changes'}
-				{:else}
-					Publish board
-				{/if}
-			</button>
-
-			<p class="mt-2 text-xs text-slate-500">
-				Every edit is written here on its own; this button is for publishing straight away, or
-				after something went wrong.
-			</p>
-
-			{#if moved}
-				<div class="mt-3 rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-200">
-					This repo has commits the app didn't make, so nothing is being written to it.
-					Publishing rebuilds every file the board owns from the app's copy — compare first,
-					and anything edited there by hand will be replaced.
-				</div>
-			{/if}
-
-			{#if diff}
-				<div class="mt-4 rounded-lg border border-white/10 bg-white/5 p-3">
-					<div class="mb-2 flex items-center justify-between">
-						<h3 class="text-sm font-semibold text-slate-200">Board vs repo</h3>
-						<button class="text-xs text-slate-500 hover:text-slate-300" onclick={() => (diff = null)}
-							>Hide</button
-						>
-					</div>
-					{#if diff.error}
-						<p class="text-xs text-rose-300">{diff.error}</p>
-					{:else if diff.in_sync}
-						<p class="text-xs text-emerald-300">
-							Every idea matches. The repo is a faithful copy of this board.
-						</p>
-					{:else}
-						<ul class="space-y-1.5">
-							{#each diff.entries as entry (entry.slug)}
-								<li class="flex items-baseline justify-between gap-3 text-xs">
-									<span class="min-w-0 flex-1 truncate text-slate-300">
-										{entry.title ?? entry.slug}
-										<span class="font-mono text-slate-600">{entry.slug}</span>
-									</span>
-									<span
-										class={entry.state === 'same' ? 'text-slate-600' : 'text-amber-300'}
-									>
-										{STATE_LABELS[entry.state] ?? entry.state}{#if entry.differences.length}&nbsp;({entry.differences.join(
-												', '
-											)}){/if}
-									</span>
-								</li>
-							{/each}
-						</ul>
-					{/if}
-				</div>
-			{/if}
-
-			{#if result?.needs_opt_in}
-				<div class="mt-3 rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-sm">
-					<p class="mb-2 text-amber-200">
-						That repo already holds files and isn't a board yet. Publishing adds
-						<code class="font-mono text-xs">.ideabrd</code> and
-						<code class="font-mono text-xs">ideas/</code> and leaves everything else alone.
-					</p>
-					<button class="btn-ghost" onclick={() => publish(true)} disabled={busy}>
-						Publish into it anyway
-					</button>
-				</div>
-			{:else if result?.error}
-				<p class="mt-3 text-sm text-rose-400">{result.error}</p>
-			{:else if result && !result.committed}
-				<p class="mt-3 text-sm text-slate-400">Already up to date — nothing to commit.</p>
-			{:else if result?.committed}
-				<p class="mt-3 text-sm text-emerald-400">
-					Published {changed}
-					{changed === 1 ? 'file' : 'files'}.
-				</p>
-			{/if}
 		{:else}
 			<div class="mb-4 flex gap-2 text-sm">
 				<button
@@ -360,7 +148,7 @@
 						onclick={create}
 						disabled={busy || !name.trim() || !owner}
 					>
-						{busy ? 'Creating…' : 'Create and publish'}
+						{busy ? 'Creating…' : 'Create board'}
 					</button>
 				</div>
 			{:else}
@@ -374,14 +162,26 @@
 							spellcheck="false"
 						/>
 					</label>
-					<button class="btn-primary w-full" onclick={link} disabled={busy || !linkExisting.trim()}>
-						{busy ? 'Linking…' : 'Link repo'}
+					<button class="btn-primary w-full" onclick={() => link()} disabled={busy || !linkExisting.trim()}>
+						{busy ? 'Opening…' : 'Use this repo'}
 					</button>
+					{#if needsOptIn}
+						<div class="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-sm">
+							<p class="mb-2 text-amber-200">
+								That repo already holds files and isn't a board yet. Using it adds
+								<code class="font-mono text-xs">.ideabrd</code> and
+								<code class="font-mono text-xs">ideas/</code> and leaves everything else alone.
+							</p>
+							<button class="btn-ghost" onclick={() => link(true)} disabled={busy}>
+								Use it anyway
+							</button>
+						</div>
+					{/if}
 				</div>
 			{/if}
 		{/if}
 
-		{#if error && !needsGithub}
+		{#if error}
 			<p class="mt-3 text-sm text-rose-400">{error}</p>
 		{/if}
 	</div>

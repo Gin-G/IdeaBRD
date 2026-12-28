@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, Field, field_validator
 
 from app.ideafile import normalize_site
 from app.repo_ref import InvalidRepoRef, normalize_repo
@@ -33,29 +34,16 @@ def _normalized_site(value: str | None) -> str | None:
 
 
 class UserOut(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-
-    id: int
+    login: str
     email: str
     name: str | None = None
     avatar_url: str | None = None
-
-
-class IdentityOut(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-
-    provider: str
-    email: str | None = None
-    github_login: str | None = None
-    has_repo_token: bool = False
 
 
 # ---- Todos ----
 
 
 class TodoOut(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-
     id: int
     text: str
     done: bool
@@ -81,17 +69,21 @@ class TodoUpdate(BaseModel):
 
 # ---- Ideas ----
 
+# What an IDEA.md can hold. Anything else would be written, then dropped the
+# next time the file was read.
+Status = Literal["idea", "active", "paused", "done"]
+COLOR = r"^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$"
+
 
 class IdeaBase(BaseModel):
     title: str = Field(min_length=1, max_length=255)
     notes: str = ""
-    status: str = "idea"
+    status: Status = "idea"
     progress: int = Field(default=0, ge=0, le=100)
-    color: str = "#6366f1"
+    color: str = Field(default="#6366f1", pattern=COLOR)
     public: bool = False
     site: str | None = None
     site_public: bool = False
-    logo_url: str | None = None
     github_repo: str | None = None
 
     _normalize_github_repo = field_validator("github_repo")(_normalized_repo)
@@ -105,49 +97,20 @@ class IdeaCreate(IdeaBase):
 class IdeaUpdate(BaseModel):
     title: str | None = Field(default=None, min_length=1, max_length=255)
     notes: str | None = None
-    status: str | None = None
+    status: Status | None = None
     progress: int | None = Field(default=None, ge=0, le=100)
-    color: str | None = None
+    color: str | None = Field(default=None, pattern=COLOR)
     public: bool | None = None
     site: str | None = None
     site_public: bool | None = None
-    logo_url: str | None = None
     github_repo: str | None = None
-    position: int | None = None
 
     _normalize_github_repo = field_validator("github_repo")(_normalized_repo)
     _normalize_site = field_validator("site")(_normalized_site)
 
 
-class OwnerInfo(BaseModel):
-    name: str | None = None
-    email: str
-    avatar_url: str | None = None
-
-
-class IdeaOut(IdeaBase):
-    model_config = ConfigDict(from_attributes=True)
-
-    id: int
-    position: int
-    created_at: datetime
-    updated_at: datetime
-    todos: list[TodoOut] = []
-    # The requesting user's role for this idea: owner | editor | viewer.
-    role: str = "owner"
-    owner: OwnerInfo | None = None
-    # Git sync state (repo-linked ideas): last successful IDEA.md sync, the
-    # error from the most recent attempt (not persisted; set per-request), and
-    # whether the repo has no IDEA.md yet (tracking awaits the user's opt-in).
-    git_synced_at: datetime | None = None
-    git_sync_error: str | None = None
-    git_file_missing: bool = False
-
-
 class IdeaSummary(BaseModel):
     """Lightweight shape used for the board grid (no notes/todos payload)."""
-
-    model_config = ConfigDict(from_attributes=True)
 
     id: int
     title: str
@@ -158,35 +121,23 @@ class IdeaSummary(BaseModel):
     logo_url: str | None = None
     github_repo: str | None = None
     position: int
-    role: str = "owner"
-    shared: bool = False  # True when this idea is shared WITH me (I'm a collaborator)
-    has_collaborators: bool = False  # True when I own it and have invited others
-    owner: OwnerInfo | None = None  # set when shared with me
+
+
+class IdeaOut(IdeaSummary):
+    notes: str = ""
+    site: str | None = None
+    site_public: bool = False
+    todos: list[TodoOut] = []
+    # For an idea with a repo: when its IDEA.md was last read, why the last
+    # attempt failed, and whether the repo has no IDEA.md yet.
+    git_synced_at: datetime | None = None
+    git_sync_error: str | None = None
+    git_file_missing: bool = False
 
 
 class ReorderItem(BaseModel):
     id: int
     position: int
-
-
-# ---- Collaborators ----
-
-
-class CollaboratorOut(BaseModel):
-    # "active" = a real member; "pending" = an emailed invite not yet claimed
-    status: str
-    role: str
-    email: str
-    user_id: int | None = None
-    name: str | None = None
-    avatar_url: str | None = None
-    invite_id: int | None = None
-    is_owner: bool = False
-
-
-class InviteIn(BaseModel):
-    email: str = Field(min_length=3, max_length=320)
-    role: str = "editor"
 
 
 # ---- GitHub ----
@@ -244,39 +195,20 @@ class GitHubRepoOut(BaseModel):
 
 
 class BoardOut(BaseModel):
-    """Where a user's board is published, and what happened last time."""
-
-    model_config = ConfigDict(from_attributes=True)
+    """Where a person's board is. Null means they haven't got one yet."""
 
     board_repo: str | None = None
     board_branch: str | None = None
     board_commit_sha: str | None = None
-    board_published_at: datetime | None = None
-    # Filled in by the API from the background publisher's in-memory state.
-    sync: "BoardSyncOut | None" = None
 
 
 class BoardRepoUpdate(BaseModel):
-    # Blank clears the link, matching how an idea's own repo is unset.
+    # Blank forgets the board, leaving the repo as it is.
     board_repo: str | None = None
+    # Accept a repo that already holds files but isn't a board.
+    opt_in: bool = False
 
     _normalize = field_validator("board_repo")(_normalized_repo)
-
-
-class PublishOut(BaseModel):
-    """Outcome of a publish. ``committed`` is false when nothing had changed."""
-
-    committed: bool = False
-    commit_sha: str | None = None
-    written: list[str] = Field(default_factory=list)
-    removed: list[str] = Field(default_factory=list)
-    # The repo holds files but isn't a board yet; publishing needs opt_in.
-    needs_opt_in: bool = False
-    # The repo moved since our last publish — someone committed to it directly.
-    # Nothing was written; publishing over it needs ``force``.
-    moved: bool = False
-    head_sha: str | None = None
-    error: str | None = None
 
 
 class BoardOwner(BaseModel):
@@ -298,47 +230,3 @@ class BoardInit(BaseModel):
     # Blank/None means the user's own account rather than an organisation.
     org: str | None = None
     private: bool = True
-
-
-class BoardInitOut(BaseModel):
-    board: BoardOut
-    publish: PublishOut
-
-
-class ReconcileEntry(BaseModel):
-    """One idea, as the database and the board repo each have it."""
-
-    slug: str
-    title: str | None = None
-    idea_id: int | None = None
-    # same | differs | missing_in_repo | missing_in_board
-    state: str
-    # Field names that disagree, e.g. ["status", "todos"]. Empty unless differs.
-    differences: list[str] = Field(default_factory=list)
-
-
-class ReconcileOut(BaseModel):
-    """Whether the board repo still says what the database says.
-
-    Cutting over to git means trusting the repo. This is the evidence for that
-    decision: every idea, on both sides, and what disagrees.
-    """
-
-    repo: str | None = None
-    branch: str | None = None
-    commit_sha: str | None = None
-    # True when nothing disagrees: the repo is a faithful copy of the board.
-    in_sync: bool = False
-    # Set when the repo moved since our last publish (someone edited it directly).
-    moved: bool = False
-    entries: list[ReconcileEntry] = Field(default_factory=list)
-    error: str | None = None
-
-
-class BoardSyncOut(BaseModel):
-    """State of the background dual-write for this board."""
-
-    # True while a publish is queued or running for this user.
-    pending: bool = False
-    last_error: str | None = None
-    last_commit_sha: str | None = None

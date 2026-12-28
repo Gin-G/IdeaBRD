@@ -9,7 +9,7 @@ ingress:
   certClusterIssuer: letsencrypt-cloudflare
   externalDnsTarget: "75c20a42-2dd1-4297-8a51-3aefbcb3f004.cfargotunnel.com"
   # Attach a Traefik security-headers Middleware (HSTS, nosniff, frame-deny, etc.).
-  # No CSP/no-store, so Google Fonts, avatars and custom logo URLs keep working.
+  # No CSP/no-store, so Google Fonts, and avatars keep working.
   securityHeaders: true
 
 frontend:
@@ -32,6 +32,9 @@ backend:
   # OpenBao path holding session_secret, google_client_id, google_client_secret, github_token
   secretPath: ideabrd/backend
   cookieSecure: true
+  # The board this server is for. Its owner gets it without choosing, and their
+  # public page works while they aren't signed in (given a valid github_token).
+  boardRepo: Gin-G/ideabrd-board
   # Enable GitHub login. Requires client_id + client_secret in OpenBao at
   # githubSecretPath (else the ExternalSecret sync fails).
   githubOAuth: true
@@ -104,6 +107,6 @@ db:
     userKey: dbuser
     passwordKey: dbpassw
 
-# Run `alembic upgrade head` as a backend initContainer on every rollout.
+# The app no longer uses the database, so there is nothing to migrate.
 migrations:
-  enabled: true
+  enabled: false

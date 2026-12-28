@@ -4,10 +4,11 @@
 login, the one name every board has, since a board repo can't exist without a
 GitHub identity.
 
-Everything here is read from the board repo, not the database: the tiles
-flagged ``public: true``, and for a tile that links a repo, that repo's own
-IDEA.md. Both can be private, so they are read with the owner's stored GitHub
-OAuth token (``repo`` scope, granted at sign-in). This reads the owner's
+Everything here is read from the board repo: the tiles flagged ``public: true``,
+and for a tile that links a repo, that repo's own IDEA.md. Both can be private,
+so they are read with the owner's token while they are signed in, and otherwise
+with the server's own, for the one board it is configured with
+(``BOARD_REPO`` and ``GITHUB_TOKEN``). This reads the owner's
 private repos on behalf of anonymous visitors, so what leaves is deliberately
 narrow:
 
@@ -36,19 +37,16 @@ import asyncio
 import logging
 import re
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Response, status
+from fastapi import APIRouter, HTTPException, Response, status
 from pydantic import BaseModel
-from sqlalchemy import func, select
-from sqlalchemy.ext.asyncio import AsyncSession
 
+from app import sessions
 from app.config import settings
-from app.db import get_session
 from app.github import GitHubError, fetch_repo_meta, get_blob, get_file
 from app.ideafile import ParsedIdeaFile, parse_idea_file
-from app.models import Identity, User
 from app.store import DEFAULT_BRANCH, Tile, read_board
 
 log = logging.getLogger(__name__)
@@ -95,7 +93,7 @@ class PublicBoard(BaseModel):
 class _Owner:
     login: str
     name: str | None
-    token: str
+    token: str = field(repr=False)
     repo: str
     branch: str
 
@@ -131,28 +129,26 @@ def summarize(notes: str) -> str:
     return ""
 
 
-async def _owner(session: AsyncSession, login: str) -> _Owner:
-    row = (
-        await session.execute(
-            select(Identity.github_login, Identity.github_token, User)
-            .join(User, User.id == Identity.user_id)
-            .where(
-                Identity.provider == "github",
-                func.lower(Identity.github_login) == login.lower(),
-                Identity.github_token.is_not(None),
-            )
+def _owner(login: str) -> _Owner:
+    session = sessions.for_login(login)
+    if session is not None and session.board_repo:
+        return _Owner(
+            login=session.login,
+            name=session.name,
+            token=session.token,
+            repo=session.board_repo,
+            branch=session.board_branch,
         )
-    ).first()
-    if row is None or not row[2].board_repo:
-        raise _not_found()
-    canonical, token, user = row
-    return _Owner(
-        login=canonical,
-        name=user.name,
-        token=token,
-        repo=user.board_repo,
-        branch=user.board_branch or DEFAULT_BRANCH,
-    )
+    owner, _, name = settings.board_repo.partition("/")
+    if name and settings.github_token and owner.lower() == login.lower():
+        return _Owner(
+            login=owner,
+            name=None,
+            token=settings.github_token,
+            repo=settings.board_repo,
+            branch=DEFAULT_BRANCH,
+        )
+    raise _not_found()
 
 
 async def _public_idea(
@@ -210,12 +206,8 @@ async def _build(owner: _Owner) -> PublicBoard:
 
 
 @router.get("/{login}", response_model=PublicBoard)
-async def public_board(
-    login: str,
-    response: Response,
-    session: AsyncSession = Depends(get_session),
-):
-    owner = await _owner(session, login)
+async def public_board(login: str, response: Response):
+    owner = _owner(login)
     key = owner.login.lower()
     cached = _cache.get(key)
     if cached and time.monotonic() - cached[0] < _TTL_SECONDS:
@@ -235,12 +227,8 @@ async def public_board(
 
 
 @router.get("/{login}/logo/{slug}")
-async def public_logo(
-    login: str,
-    slug: str,
-    session: AsyncSession = Depends(get_session),
-):
-    owner = await _owner(session, login)
+async def public_logo(login: str, slug: str):
+    owner = _owner(login)
     try:
         board = await read_board(owner.repo, owner.branch, token=owner.token)
     except GitHubError as exc:

@@ -10,10 +10,8 @@ WORKDIR /app
 COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
 
-# Application code, migrations and entrypoint.
+# Application code and entrypoint.
 COPY app ./app
-COPY alembic ./alembic
-COPY alembic.ini ./
 COPY docker-entrypoint.sh ./
 RUN chmod +x docker-entrypoint.sh
 
@@ -23,6 +21,6 @@ USER appuser
 
 EXPOSE 8000
 
-# Default: serve the API. The migrate Job overrides the command with `alembic upgrade head`.
+# Serve the API.
 ENTRYPOINT ["./docker-entrypoint.sh"]
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]

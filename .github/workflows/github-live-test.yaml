@@ -1,10 +1,10 @@
 # Runs the GitHub client against GitHub.
 #
-# Everything else mocks the API, and a mock agrees with whatever the code
-# believes. That is how the board publisher shipped with a green suite and could
+# Everything else runs against a stand-in, which can only refuse what we knew
+# to teach it. That is how a board publisher shipped with a green suite and could
 # not make its first commit: GitHub rejects every git data write to a repo with
 # no commits, and no mock had ever said so. This suite creates a throwaway repo,
-# publishes a board into it, reads it back and deletes it again.
+# runs a board through its life in it, reads it back and deletes it again.
 #
 # Weekly rather than per-push: it needs a real token, costs real API calls, and
 # the failure it catches is GitHub changing, not us.

@@ -3,143 +3,59 @@ from __future__ import annotations
 import base64
 import hashlib
 import secrets
-from datetime import datetime, timedelta, timezone
+import time
+from dataclasses import dataclass, field
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
-from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.auth import (
-    SESSION_USER_KEY,
-    get_current_user,
-    login_with_identity,
-    oauth,
-)
+from app import sessions
+from app.auth import SESSION_KEY, current_session, oauth, sign_in
 from app.config import settings
-from app.db import get_session
-from app.models import AndroidHandoff, Identity, User
-from app.schemas import IdentityOut, UserOut
+from app.github import whoami
+from app.schemas import UserOut
+from app.sessions import Session
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
 
-# ---- Google ----
-
-
 @router.get("/login")
-@router.get("/google/login")
-async def login(request: Request):
-    """Begin Google login (or a dev login when Google isn't configured)."""
-    if not settings.auth_enabled:
-        async for session in get_session():
-            user = await login_with_identity(
-                session,
-                provider="google",
-                subject="dev-local-user",
-                email="dev@localhost",
-                email_verified=True,
-                name="Local Dev",
-            )
-            request.session[SESSION_USER_KEY] = user.id
-            break
-        return RedirectResponse(url=settings.frontend_url)
-    return await oauth.google.authorize_redirect(request, settings.oauth_redirect_url)
-
-
-@router.get("/callback")
-async def callback(request: Request, session: AsyncSession = Depends(get_session)):
-    """Google OIDC redirect handler."""
-    if not settings.auth_enabled:
-        raise HTTPException(status_code=404, detail="OIDC not configured")
-    token = await oauth.google.authorize_access_token(request)
-    claims = token.get("userinfo") or {}
-    sub = claims.get("sub")
-    if not sub:
-        raise HTTPException(status_code=400, detail="Missing subject claim")
-    user = await login_with_identity(
-        session,
-        provider="google",
-        subject=sub,
-        email=claims.get("email"),
-        email_verified=bool(claims.get("email_verified")),
-        name=claims.get("name"),
-        avatar_url=claims.get("picture"),
-        link_to_user_id=request.session.pop("link_user_id", None),
-    )
-    request.session[SESSION_USER_KEY] = user.id
-    return RedirectResponse(url=settings.frontend_url)
-
-
-# ---- GitHub ----
-
-
 @router.get("/github/login")
-async def github_login(request: Request, connect: int = 0):
-    """Begin GitHub login. With connect=1 (and logged in) it links to the current user."""
-    if not settings.github_oauth_enabled:
-        raise HTTPException(status_code=404, detail="GitHub login not configured")
-    if connect:
-        current = request.session.get(SESSION_USER_KEY)
-        if current:
-            request.session["link_user_id"] = current
-    return await oauth.github.authorize_redirect(request, settings.github_redirect_url)
+async def login(request: Request):
+    """Begin signing in with GitHub."""
+    if settings.github_oauth_enabled:
+        return await oauth.github.authorize_redirect(request, settings.github_redirect_url)
+    if settings.dev_login and settings.github_token:
+        who, _scopes = await whoami(settings.github_token)
+        await sign_in(request, Session(login=who, token=settings.github_token, name=who))
+        return RedirectResponse(url=settings.frontend_url)
+    raise HTTPException(status_code=404, detail="GitHub login not configured")
 
 
 @router.get("/github/callback")
-async def github_callback(
-    request: Request, session: AsyncSession = Depends(get_session)
-):
+async def github_callback(request: Request):
     if not settings.github_oauth_enabled:
         raise HTTPException(status_code=404, detail="GitHub login not configured")
     token = await oauth.github.authorize_access_token(request)
     profile = (await oauth.github.get("user", token=token)).json()
-    # Primary verified email isn't in /user when private; fetch it explicitly.
-    email = profile.get("email")
-    email_verified = False
-    try:
-        emails = (await oauth.github.get("user/emails", token=token)).json()
-        primary = next(
-            (e for e in emails if e.get("primary") and e.get("verified")), None
-        )
-        if primary:
-            email = primary["email"]
-            email_verified = True
-    except Exception:
-        pass
-
-    user = await login_with_identity(
-        session,
-        provider="github",
-        subject=str(profile["id"]),
-        email=email,
-        email_verified=email_verified,
-        name=profile.get("name") or profile.get("login"),
+    person = Session(
+        login=profile["login"],
+        token=token["access_token"],
+        name=profile.get("name") or profile["login"],
+        email=profile.get("email"),
         avatar_url=profile.get("avatar_url"),
-        github_login=profile.get("login"),
-        github_token=token.get("access_token"),
-        link_to_user_id=request.session.pop("link_user_id", None),
     )
-    request.session[SESSION_USER_KEY] = user.id
 
-    # Started from the phone? Hand the result back through the App Link rather
-    # than dropping the browser on the board.
+    # Started from the phone? Hand the result back through the App Link. The
+    # app keeps its own token and reads git itself, so it needs no session.
     challenge = request.session.pop(ANDROID_CHALLENGE_KEY, None)
     if challenge:
-        code = secrets.token_urlsafe(32)
-        session.add(
-            AndroidHandoff(
-                code=code,
-                challenge=challenge,
-                user_id=user.id,
-                expires_at=datetime.now(timezone.utc) + ANDROID_HANDOFF_TTL,
-            )
-        )
-        await session.commit()
+        code = offer_handoff(challenge, person.token, person.login)
         return RedirectResponse(
             url=f"{settings.frontend_url}{ANDROID_RETURN_PATH}?code={code}"
         )
 
+    await sign_in(request, person)
     return RedirectResponse(url=settings.frontend_url)
 
 
@@ -158,7 +74,33 @@ async def github_callback(
 
 ANDROID_CHALLENGE_KEY = "android_challenge"
 ANDROID_RETURN_PATH = "/api/auth/android/return"
-ANDROID_HANDOFF_TTL = timedelta(minutes=10)
+ANDROID_HANDOFF_SECONDS = 600.0
+MAX_HANDOFFS = 1000
+
+
+@dataclass
+class _Handoff:
+    """A finished sign-in waiting for the phone to collect it. Held in memory:
+    losing one to a restart costs a second tap."""
+
+    challenge: str
+    token: str = field(repr=False)
+    login: str
+    expires: float
+
+
+_handoffs: dict[str, _Handoff] = {}
+
+
+def offer_handoff(challenge: str, token: str, login: str) -> str:
+    now = time.monotonic()
+    for code in [c for c, h in _handoffs.items() if h.expires < now]:
+        del _handoffs[code]
+    while len(_handoffs) >= MAX_HANDOFFS:
+        del _handoffs[next(iter(_handoffs))]
+    code = secrets.token_urlsafe(32)
+    _handoffs[code] = _Handoff(challenge, token, login, now + ANDROID_HANDOFF_SECONDS)
+    return code
 
 
 def _sha256_b64url(value: str) -> str:
@@ -176,7 +118,7 @@ async def android_start(request: Request, challenge: str):
     ).isalnum():
         raise HTTPException(status_code=400, detail="Malformed challenge")
     # Ride the browser session through the redirect, the way the state parameter
-    # already does. Nothing here is worth a row until the callback knows whether
+    # already does. Nothing here is worth keeping until the callback knows whether
     # the sign-in succeeded at all.
     request.session[ANDROID_CHALLENGE_KEY] = challenge
     return await oauth.github.authorize_redirect(request, settings.github_redirect_url)
@@ -208,9 +150,7 @@ async def android_return() -> HTMLResponse:
 
 
 @router.post("/android/exchange")
-async def android_exchange(
-    request: Request, session: AsyncSession = Depends(get_session)
-):
+async def android_exchange(request: Request):
     """Trade the one-time code, plus the app's secret, for the GitHub token."""
     body = await request.json()
     code = str(body.get("code") or "")
@@ -218,108 +158,42 @@ async def android_exchange(
     if not code or not verifier:
         raise HTTPException(status_code=400, detail="code and verifier are required")
 
-    handoff = (
-        await session.execute(select(AndroidHandoff).where(AndroidHandoff.code == code))
-    ).scalar_one_or_none()
-    if handoff is None:
-        raise HTTPException(status_code=404, detail="No such sign-in")
-
     # Spent on presentation, whatever happens next: a wrong verifier must not
     # get a second attempt against the same code.
-    user_id = handoff.user_id
-    # Postgres hands back an aware datetime; SQLite, which the tests run on,
-    # does not. Treat a naive one as the UTC it was written as.
-    expires_at = handoff.expires_at
-    if expires_at.tzinfo is None:
-        expires_at = expires_at.replace(tzinfo=timezone.utc)
-    expired = expires_at < datetime.now(timezone.utc)
-    matches = secrets.compare_digest(_sha256_b64url(verifier), handoff.challenge)
-    await session.delete(handoff)
-    await session.commit()
-
-    if expired:
+    handoff = _handoffs.pop(code, None)
+    if handoff is None:
+        raise HTTPException(status_code=404, detail="No such sign-in")
+    if handoff.expires < time.monotonic():
         raise HTTPException(status_code=410, detail="That sign-in expired")
-    if not matches:
+    if not secrets.compare_digest(_sha256_b64url(verifier), handoff.challenge):
         raise HTTPException(status_code=403, detail="That sign-in was not yours")
-
-    # The token belongs to the GitHub identity, not the user — the same account
-    # can be reached through Google as well, and only one of those has a token.
-    row = (
-        await session.execute(
-            select(Identity.github_token, Identity.github_login).where(
-                Identity.user_id == user_id,
-                Identity.provider == "github",
-                Identity.github_token.is_not(None),
-            )
-        )
-    ).first()
-    if row is None:
-        raise HTTPException(status_code=409, detail="No GitHub token for that account")
-    return {"token": row.github_token, "login": row.github_login}
+    return {"token": handoff.token, "login": handoff.login}
 
 
-# ---- Session / identities ----
+# ---- Session ----
 
 
 @router.get("/providers")
 async def providers():
-    """Which login methods are available (for the UI). Public."""
+    """Which sign-in methods are available (for the UI). Public."""
     return {
-        "google": settings.auth_enabled,
         "github": settings.github_oauth_enabled,
-        "dev": not settings.auth_enabled,
+        "dev": settings.dev_login and not settings.github_oauth_enabled,
     }
 
 
 @router.post("/logout")
 async def logout(request: Request):
-    request.session.clear()
+    # The board choice stays in the cookie: it is where to look next time.
+    sessions.drop(request.session.pop(SESSION_KEY, None))
     return {"ok": True}
 
 
 @router.get("/me", response_model=UserOut)
-async def me(user: User = Depends(get_current_user)):
-    return user
-
-
-@router.get("/identities", response_model=list[IdentityOut])
-async def list_identities(
-    user: User = Depends(get_current_user),
-    session: AsyncSession = Depends(get_session),
-):
-    rows = (
-        await session.execute(
-            select(Identity).where(Identity.user_id == user.id)
-        )
-    ).scalars().all()
-    return [
-        IdentityOut(
-            provider=i.provider,
-            email=i.email,
-            github_login=i.github_login,
-            has_repo_token=bool(i.github_token),
-        )
-        for i in rows
-    ]
-
-
-@router.delete("/identities/{provider}", status_code=status.HTTP_204_NO_CONTENT)
-async def unlink_identity(
-    provider: str,
-    user: User = Depends(get_current_user),
-    session: AsyncSession = Depends(get_session),
-):
-    rows = (
-        await session.execute(
-            select(Identity).where(Identity.user_id == user.id)
-        )
-    ).scalars().all()
-    if len(rows) <= 1:
-        raise HTTPException(
-            status_code=400, detail="Cannot remove your only sign-in method"
-        )
-    target = next((i for i in rows if i.provider == provider), None)
-    if target is None:
-        raise HTTPException(status_code=404, detail="Identity not found")
-    await session.delete(target)
-    await session.commit()
+async def me(s: Session = Depends(current_session)):
+    return UserOut(
+        login=s.login,
+        email=s.email or f"{s.login}@users.noreply.github.com",
+        name=s.name,
+        avatar_url=s.avatar_url,
+    )

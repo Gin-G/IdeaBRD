@@ -12,7 +12,9 @@ from app.repo_ref import normalize_repo as _normalize_repo
 from app.schemas import GitHubRepoOut
 
 _CACHE_TTL_SECONDS = 300
-_cache: dict[str, tuple[float, GitHubRepoOut]] = {}
+# Keyed by token as well as repo: what one person may see of a private repo is
+# not another's to be handed out of a cache.
+_cache: dict[tuple[str, str | None], tuple[float, GitHubRepoOut]] = {}
 
 # Issues pulled per sync. A page is the API's maximum; the cap bounds how many
 # of them one open of a tile will ask for, so a repo with thousands of issues
@@ -55,18 +57,24 @@ def _headers(token: str | None = None) -> dict[str, str]:
     return headers
 
 
-async def fetch_repo(repo: str, *, client: httpx.AsyncClient | None = None) -> GitHubRepoOut:
+async def fetch_repo(
+    repo: str,
+    *,
+    token: str | None = None,
+    client: httpx.AsyncClient | None = None,
+) -> GitHubRepoOut:
     """Fetch live repo data for 'owner/name', cached for a few minutes."""
     full_name = normalize_repo(repo)
 
-    cached = _cache.get(full_name)
+    key = (full_name, token)
+    cached = _cache.get(key)
     if cached and (time.monotonic() - cached[0]) < _CACHE_TTL_SECONDS:
         return cached[1]
 
     owned_client = client is None
     client = client or httpx.AsyncClient(base_url=settings.github_api_base, timeout=10.0)
     try:
-        resp = await client.get(f"/repos/{full_name}", headers=_headers())
+        resp = await client.get(f"/repos/{full_name}", headers=_headers(token))
         if resp.status_code == 404:
             raise GitHubError("Repository not found", status_code=404)
         if resp.status_code == 403:
@@ -78,7 +86,7 @@ async def fetch_repo(repo: str, *, client: httpx.AsyncClient | None = None) -> G
         commits = await client.get(
             f"/repos/{full_name}/commits",
             params={"per_page": 1},
-            headers=_headers(),
+            headers=_headers(token),
         )
         if commits.status_code == 200 and commits.json():
             last_commit_message = (
@@ -102,7 +110,7 @@ async def fetch_repo(repo: str, *, client: httpx.AsyncClient | None = None) -> G
         pushed_at=data.get("pushed_at"),
         last_commit_message=last_commit_message,
     )
-    _cache[full_name] = (time.monotonic(), result)
+    _cache[key] = (time.monotonic(), result)
     return result
 
 
@@ -123,9 +131,8 @@ async def fetch_repo_meta(
 ) -> RepoMeta | None:
     """A repo's visibility, read with ``token``. None if absent.
 
-    Separate from ``fetch_repo`` because that one is unauthenticated: it cannot
-    see a private repo at all, and on a public page it would spend GitHub's
-    60-an-hour anonymous allowance on every view.
+    Separate from ``fetch_repo`` because a public page needs one request per
+    repo, not the commit history that goes with a signed-in tile.
     """
     full_name = normalize_repo(repo)
     owned_client = client is None

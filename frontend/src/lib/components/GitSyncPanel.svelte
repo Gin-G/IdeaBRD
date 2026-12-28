@@ -2,11 +2,7 @@
 	import { api } from '$lib/api';
 	import type { Idea } from '$lib/types';
 
-	let {
-		idea,
-		canEdit,
-		onsynced
-	}: { idea: Idea; canEdit: boolean; onsynced: (updated: Idea) => void } = $props();
+	let { idea, onsynced }: { idea: Idea; onsynced: (updated: Idea) => void } = $props();
 
 	let busy = $state(false);
 	let error = $state('');
@@ -59,13 +55,11 @@
 		<p class="text-xs leading-relaxed text-slate-400">
 			This repo has no <span class="font-mono text-slate-300">IDEA.md</span> yet. Add one to track
 			this idea's notes, to-dos and status in git? The file is committed to
-			<span class="font-mono text-slate-300">{idea.github_repo}</span> and becomes the source of truth.
+			<span class="font-mono text-slate-300">{idea.github_repo}</span> and the idea lives there from then on.
 		</p>
-		{#if canEdit}
-			<button class="btn-ghost mt-3 w-full justify-center" onclick={startTracking} disabled={busy}>
-				{busy ? 'Committing…' : 'Add IDEA.md to repo'}
-			</button>
-		{/if}
+		<button class="btn-ghost mt-3 w-full justify-center" onclick={startTracking} disabled={busy}>
+			{busy ? 'Committing…' : 'Add IDEA.md to repo'}
+		</button>
 		{#if syncError}
 			<p class="mt-2 rounded-lg bg-rose-500/10 px-3 py-2 text-xs text-rose-300">{syncError}</p>
 		{/if}
@@ -76,16 +70,15 @@
 				href="https://github.com/{idea.github_repo}/blob/HEAD/IDEA.md"
 				target="_blank"
 				rel="noreferrer noopener"
-				class="font-mono text-indigo-300 hover:text-indigo-200">IDEA.md</a
-			>
-			— git is the source of truth. Edits here commit to the repo; edits in the repo show up here.
+				class="font-mono text-indigo-300 hover:text-indigo-200">IDEA.md</a>
+			in this repo. Edits here are committed there; edits made there show up here.
 			The tile image travels with it as
 			<span class="font-mono text-slate-300">idea_logo.*</span>.
 		</p>
 		{#if syncError}
 			<p class="mt-2 rounded-lg bg-rose-500/10 px-3 py-2 text-xs text-rose-300">{syncError}</p>
 		{:else}
-			<p class="mt-2 text-xs text-slate-500">Synced {ago(idea.git_synced_at)}</p>
+			<p class="mt-2 text-xs text-slate-500">Read {ago(idea.git_synced_at)}</p>
 		{/if}
 	{/if}
 </div>

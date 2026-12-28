@@ -50,6 +50,8 @@ spec:
           value: "https://{{ .Values.frontend.fqdn }}/api/auth/github/callback"
         - name: FRONTEND_URL
           value: "https://{{ .Values.frontend.fqdn }}"
+        - name: BOARD_REPO
+          value: {{ .Values.backend.boardRepo | quote }}
         - name: COOKIE_SECURE
           value: {{ .Values.backend.cookieSecure | quote }}
         resources:

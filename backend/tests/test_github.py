@@ -76,23 +76,3 @@ def test_schema_normalizes_repo_on_write():
     assert IdeaCreate(title="t", github_repo="  ").github_repo is None
     with pytest.raises(ValueError):
         IdeaCreate(title="t", github_repo="not a repo")
-
-
-@pytest.mark.asyncio
-@respx.mock
-async def test_create_idea_stores_normalized_repo(users, make_client):
-    # Creating a repo-linked idea tries to adopt its IDEA.md and logo; keep
-    # both offline.
-    respx.get(
-        "https://api.github.com/repos/octocat/hello/contents/IDEA.md"
-    ).mock(return_value=httpx.Response(404, json={"message": "Not Found"}))
-    respx.get("https://api.github.com/repos/octocat/hello/contents/").mock(
-        return_value=httpx.Response(200, json=[])
-    )
-    client = make_client(users["a"])
-    resp = await client.post(
-        "/api/ideas",
-        json={"title": "Linked", "github_repo": "https://github.com/octocat/hello.git"},
-    )
-    assert resp.status_code == 201
-    assert resp.json()["github_repo"] == "octocat/hello"

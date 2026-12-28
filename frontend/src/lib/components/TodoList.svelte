@@ -5,13 +5,11 @@
 	let {
 		ideaId,
 		todos = $bindable([]),
-		canEdit = true,
 		repo = null,
 		onchange
 	}: {
 		ideaId: number;
 		todos: Todo[];
-		canEdit?: boolean;
 		/** Linked repo ("owner/name"), or null — promoting to an issue needs one. */
 		repo?: string | null;
 		onchange?: () => void;
@@ -41,27 +39,39 @@
 		const text = newText.trim();
 		if (!text) return;
 		adding = true;
+		error = '';
 		try {
 			const todo = await api.createTodo(ideaId, text);
 			todos = [...todos, todo];
 			newText = '';
 			onchange?.();
+		} catch (e) {
+			error = e instanceof Error ? e.message : 'Could not add that';
 		} finally {
 			adding = false;
 		}
 	}
 
 	async function toggle(todo: Todo) {
-		if (!canEdit) return;
-		const updated = await api.updateTodo(todo.id, { done: !todo.done });
-		todos = todos.map((t) => (t.id === todo.id ? updated : t));
-		onchange?.();
+		error = '';
+		try {
+			const updated = await api.updateTodo(todo.id, { done: !todo.done });
+			todos = todos.map((t) => (t.id === todo.id ? updated : t));
+			onchange?.();
+		} catch (e) {
+			error = e instanceof Error ? e.message : 'Could not save that';
+		}
 	}
 
 	async function remove(todo: Todo) {
-		await api.deleteTodo(todo.id);
-		todos = todos.filter((t) => t.id !== todo.id);
-		onchange?.();
+		error = '';
+		try {
+			await api.deleteTodo(todo.id);
+			todos = todos.filter((t) => t.id !== todo.id);
+			onchange?.();
+		} catch (e) {
+			error = e instanceof Error ? e.message : 'Could not delete that';
+		}
 	}
 
 	/** Pull the repo's issues in as to-dos — the opposite direction to promoting. */
@@ -101,7 +111,7 @@
 	<div class="mb-3 flex flex-wrap items-center justify-between gap-2">
 		<h3 class="font-semibold">To-do</h3>
 		<div class="flex items-center gap-3">
-			{#if canEdit && repo}
+			{#if repo}
 				<button
 					type="button"
 					class="text-xs text-slate-500 transition hover:text-indigo-300 disabled:cursor-wait"
@@ -134,10 +144,9 @@
 					role="checkbox"
 					aria-checked={todo.done}
 					aria-label="toggle {todo.text}"
-					disabled={!canEdit}
 					class="grid h-5 w-5 shrink-0 place-items-center rounded-md border transition-colors {todo.done
 						? 'border-indigo-400 bg-indigo-500 text-white'
-						: 'border-white/20 hover:border-white/40'} {canEdit ? '' : 'cursor-default'}"
+						: 'border-white/20 hover:border-white/40'}"
 					onclick={() => toggle(todo)}
 				>
 					{#if todo.done}
@@ -187,7 +196,7 @@
 						{/if}
 					</span>
 				{/if}
-				{#if canEdit && repo && !todo.github_issue_number}
+				{#if repo && !todo.github_issue_number}
 					<button
 						type="button"
 						title="Open a GitHub issue for this to-do"
@@ -199,14 +208,12 @@
 						onclick={() => promote(todo)}>{promoting === todo.id ? '…' : 'issue'}</button
 					>
 				{/if}
-				{#if canEdit}
-					<button
-						type="button"
-						aria-label="delete todo"
-						class="shrink-0 text-slate-500 opacity-0 transition hover:text-rose-400 group-hover:opacity-100"
-						onclick={() => remove(todo)}>✕</button
-					>
-				{/if}
+				<button
+					type="button"
+					aria-label="delete todo"
+					class="shrink-0 text-slate-500 opacity-0 transition hover:text-rose-400 group-hover:opacity-100"
+					onclick={() => remove(todo)}>✕</button
+				>
 			</li>
 		{/each}
 		{#if todos.length === 0}
@@ -218,10 +225,8 @@
 		<p class="mt-2 px-2 text-xs text-rose-300">{error}</p>
 	{/if}
 
-	{#if canEdit}
-		<form class="mt-3 flex gap-2" onsubmit={add}>
-			<input class="input" bind:value={newText} placeholder="Add a task…" />
-			<button class="btn-ghost shrink-0" disabled={adding || !newText.trim()}>Add</button>
-		</form>
-	{/if}
+	<form class="mt-3 flex gap-2" onsubmit={add}>
+		<input class="input" bind:value={newText} placeholder="Add a task…" />
+		<button class="btn-ghost shrink-0" disabled={adding || !newText.trim()}>Add</button>
+	</form>
 </div>

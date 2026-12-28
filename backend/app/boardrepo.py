@@ -216,8 +216,8 @@ this is the only place they exist.
 
 ## Editing
 
-Edits made here are **overwritten on the next publish**. The app still keeps the
-board in its database and treats that as the source of truth, publishing this
-repo from it — so this copy is for reading, cloning and reviewing, not yet for
-writing back. That changes when the app reads this repo as authoritative.
+This repository is the board, not a copy of it. An edit committed here is on the
+board the next time the app reads it, and the app commits its own edits here.
+Keep the frontmatter intact, and pull before you push: the app may have
+committed since.
 """.encode()

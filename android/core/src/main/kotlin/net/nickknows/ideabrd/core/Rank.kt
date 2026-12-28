@@ -11,7 +11,7 @@ package net.nickknows.ideabrd.core
  * and nothing else.
  *
  * Ranks are compared as plain strings, never parsed as numbers, so `"z" < "za"`
- * holds everywhere the board is read — Postgres, Python and here alike.
+ * holds everywhere the board is read, on the server and here alike.
  */
 
 const val DIGITS = "0123456789abcdefghijklmnopqrstuvwxyz"

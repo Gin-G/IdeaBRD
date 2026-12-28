@@ -13,10 +13,8 @@
 	let error = $state('');
 	let showModal = $state(false);
 	let showBoardSetup = $state(false);
-	// Null board_repo means this board has never been given a repo. The prompt
-	// is dismissible: a board works perfectly well without one.
+	// The board is a git repo, so until there is one there is nowhere to put an idea.
 	let needsBoardRepo = $state(false);
-	let promptDismissed = $state(false);
 
 	let dragIndex = $state<number | null>(null);
 	let savingOrder = $state(false);
@@ -32,6 +30,8 @@
 
 	async function load() {
 		try {
+			// First, so an unset board never shows as an empty one.
+			await checkBoardRepo();
 			ideas = await api.listIdeas();
 			error = '';
 		} catch (e) {
@@ -43,8 +43,7 @@
 
 	onMount(() => {
 		load();
-		checkBoardRepo();
-		// Any live event may affect the board (shares, edits, deletes); just refetch.
+		// Any live event may affect the board; just refetch.
 		return onRealtime(() => {
 			// Refetching mid-drag, or before the new order is saved, snaps tiles back.
 			if (dragIndex !== null || savingOrder) return;
@@ -127,27 +126,12 @@
 			{/if}
 		</p>
 	</div>
-	<button class="btn-primary" onclick={() => (showModal = true)}>
-		<span class="text-base leading-none">+</span> New idea
-	</button>
+	{#if !needsBoardRepo}
+		<button class="btn-primary" onclick={() => (showModal = true)}>
+			<span class="text-base leading-none">+</span> New idea
+		</button>
+	{/if}
 </div>
-
-{#if needsBoardRepo && !promptDismissed && !loading && ideas.length > 0}
-	<div
-		class="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-indigo-500/30 bg-indigo-500/10 p-4"
-	>
-		<div class="min-w-0">
-			<p class="text-sm font-semibold text-indigo-200">Keep this board in git</p>
-			<p class="mt-0.5 text-sm text-slate-400">
-				Publish every idea to a repo you own — one directory each, yours to clone.
-			</p>
-		</div>
-		<div class="flex gap-2">
-			<button class="btn-ghost" onclick={() => (promptDismissed = true)}>Not now</button>
-			<button class="btn-primary" onclick={() => (showBoardSetup = true)}>Set up repo</button>
-		</div>
-	</div>
-{/if}
 
 {#if loading}
 	<div class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
@@ -157,6 +141,15 @@
 	</div>
 {:else if error}
 	<div class="card p-6 text-rose-300">{error}</div>
+{:else if needsBoardRepo}
+	<div class="card flex flex-col items-center justify-center gap-3 py-20 text-center">
+		<h2 class="text-lg font-semibold">Give your board a home</h2>
+		<p class="max-w-sm text-sm text-slate-400">
+			Your ideas are kept as files in a GitHub repo you own. Create one, or use a board you
+			already have.
+		</p>
+		<button class="btn-primary mt-2" onclick={() => (showBoardSetup = true)}>Set up repo</button>
+	</div>
 {:else if ideas.length === 0}
 	<div class="card flex flex-col items-center justify-center gap-3 py-20 text-center">
 		<div class="text-5xl">💡</div>
@@ -194,9 +187,9 @@
 
 {#if showBoardSetup}
 	<BoardPanel
-		onclose={() => (showBoardSetup = false)}
-		oninit={() => {
-			needsBoardRepo = false;
+		onclose={() => {
+			showBoardSetup = false;
+			load();
 		}}
 	/>
 {/if}
