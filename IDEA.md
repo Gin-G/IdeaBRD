@@ -1,6 +1,6 @@
 ---
 status: active
-progress: 95
+progress: 99
 ---
 
 # IdeaBRD
@@ -127,3 +127,5 @@ holds the pytest suite.
 - [x] Keep the board out from under the system bars — from Android 15 an app targeting SDK 35 gets the whole screen whether it asked or not, which put the clock and the battery on top of the header
 - [x] Show the tile logos on the phone — an idea's artwork lives in its own repository as `idea_logo.<ext>`, so linked tiles had none to show; and the board file records a repo-relative path, which a WebView resolves against its own origin and never finds, so no logo had ever appeared for any idea
 - [x] Public page: per-idea public flag, site with site_public, read from the board repo via GitHub OAuth
+- [x] Let an agent ask the board how a project works — IdeaBRD-MCP serves each repo's AGENTS.md and docs, and searches them all at once
+- [ ] Give the server a working GitHub token — the old one expired, so the public page answers 503 whenever nobody is signed in
