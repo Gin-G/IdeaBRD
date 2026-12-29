@@ -148,7 +148,8 @@ The chart's ExternalSecrets read from these KV paths (override via `values.yaml`
 
 | Path (`kv/...`) | Properties |
 |-----------------|------------|
-| `ideabrd/backend` | `session_secret`, `github_token`, `webhook_secret` |
+| `ideabrd/backend` | `session_secret`, `webhook_secret` |
+| `ideabrd-mcp/server` | `github_token`, shared with IdeaBRD-MCP |
 | `ideabrd/github`  | `client_id`, `client_secret` (GitHub OAuth app) |
 
 **GitHub login** needs a GitHub OAuth app (callback
@@ -183,6 +184,7 @@ What happens:
 | `backend.cookieSecure` | `true` | Secure session cookie (HTTPS) |
 | `backend.boardRepo` | `Gin-G/ideabrd-board` | The board this server is for |
 | `backend.secretPath` / `backend.githubSecretPath` | `ideabrd/backend`, `ideabrd/github` | OpenBao KV paths |
+| `backend.githubTokenPath` | `ideabrd-mcp/server` | OpenBao KV path of the read token, shared with IdeaBRD-MCP |
 
 ### GitOps with Argo CD
 

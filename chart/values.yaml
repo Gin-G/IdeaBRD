@@ -28,8 +28,11 @@ backend:
   name: ideabrd-backend
   group: ideabrd
   replicaCount: 1
-  # OpenBao path holding session_secret, github_token, webhook_secret
+  # OpenBao path holding session_secret, webhook_secret
   secretPath: ideabrd/backend
+  # OpenBao path holding github_token: IdeaBRD-MCP's, which already reads the
+  # board and every linked repo, so there is one token to renew.
+  githubTokenPath: ideabrd-mcp/server
   cookieSecure: true
   # The board this server is for. Its owner gets it without choosing, and their
   # public page works while they aren't signed in (given a valid github_token).

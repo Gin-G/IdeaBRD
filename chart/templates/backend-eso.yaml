@@ -19,7 +19,7 @@ spec:
     # GitHub PAT — only for the public page while the board's owner is signed out
     - secretKey: GITHUB_TOKEN
       remoteRef:
-        key: {{ .Values.backend.secretPath }}
+        key: {{ .Values.backend.githubTokenPath }}
         property: github_token
     {{- if .Values.backend.webhooks }}
     # Shared secret for the GitHub webhook receiver.
