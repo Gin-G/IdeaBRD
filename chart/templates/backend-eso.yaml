@@ -11,30 +11,12 @@ spec:
   target:
     name: {{ .Values.backend.name }}-config
   data:
-    # Database credentials (reuse the CNPG app user) -> used to build DATABASE_URL
-    - secretKey: DB_USER
-      remoteRef:
-        key: {{ .Values.db.secretPath }}
-        property: {{ .Values.db.appuser.userKey }}
-    - secretKey: DB_PASS
-      remoteRef:
-        key: {{ .Values.db.secretPath }}
-        property: {{ .Values.db.appuser.passwordKey }}
     # Session cookie signing secret
     - secretKey: SESSION_SECRET
       remoteRef:
         key: {{ .Values.backend.secretPath }}
         property: session_secret
-    # Google OIDC
-    - secretKey: GOOGLE_CLIENT_ID
-      remoteRef:
-        key: {{ .Values.backend.secretPath }}
-        property: google_client_id
-    - secretKey: GOOGLE_CLIENT_SECRET
-      remoteRef:
-        key: {{ .Values.backend.secretPath }}
-        property: google_client_secret
-    # GitHub PAT — fallback for live repo data when a user has no GitHub login
+    # GitHub PAT — only for the public page while the board's owner is signed out
     - secretKey: GITHUB_TOKEN
       remoteRef:
         key: {{ .Values.backend.secretPath }}

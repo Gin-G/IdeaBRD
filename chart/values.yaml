@@ -1,6 +1,5 @@
 # IdeaBRD chart values. Mirrors the ratetheslopes (rts-helm) layout:
-# External Secrets Operator + OpenBao for secrets, CNPG bootstrapped from
-# ESO-provided credentials, a single Traefik ingress, everything values-driven.
+# External Secrets Operator + OpenBao for secrets, a single Traefik ingress, everything values-driven.
 
 # Ingress is a single Traefik-class Ingress on frontend.fqdn: /api -> backend, / -> frontend.
 ingress:
@@ -9,7 +8,7 @@ ingress:
   certClusterIssuer: letsencrypt-cloudflare
   externalDnsTarget: "75c20a42-2dd1-4297-8a51-3aefbcb3f004.cfargotunnel.com"
   # Attach a Traefik security-headers Middleware (HSTS, nosniff, frame-deny, etc.).
-  # No CSP/no-store, so Google Fonts, and avatars keep working.
+  # No CSP/no-store, so Google Fonts and avatars keep working.
   securityHeaders: true
 
 frontend:
@@ -29,7 +28,7 @@ backend:
   name: ideabrd-backend
   group: ideabrd
   replicaCount: 1
-  # OpenBao path holding session_secret, google_client_id, google_client_secret, github_token
+  # OpenBao path holding session_secret, github_token, webhook_secret
   secretPath: ideabrd/backend
   cookieSecure: true
   # The board this server is for. Its owner gets it without choosing, and their
@@ -51,62 +50,3 @@ backend:
     port: 8000
     cpu: "500m"
     memory: "512Mi"
-
-db:
-  name: ideabrd-db
-  group: ideabrd
-  # Single instance: this is a demo board, not an HA workload. Raise for real redundancy.
-  instances: 1
-  size: 10Gi
-  # OpenBao path holding the superuser + app-user credentials
-  # Bounds added 2026-08-18. Observed peak working set was 60Mi
-  # (postgres runs shared_buffers=128MB + work_mem=4MB), so 256Mi requests
-  # sits above real usage and the 1Gi limit leaves ~10x headroom for vacuum,
-  # index builds and query bursts. CPU limit is loose on purpose: throttling
-  # a database is worse than the overcommit it prevents.
-  resources:
-    requests:
-      cpu: 100m
-      memory: 256Mi
-    limits:
-      cpu: "1"
-      memory: 1Gi
-  secretPath: ideabrd/db
-  # Backups. The cluster is a single instance with no replica, so its volume is
-  # the only copy of anything not yet published to git.
-  backup:
-    # Nightly pg_dump to a PVC. Off: it never produced a dump here (the
-    # postgres:17 client below is older than the cluster's Postgres 18, and
-    # pg_dump refuses a newer server). To use it, set image to match the server.
-    enabled: false
-    schedule: "0 2 * * *"
-    keepDays: 14
-    size: 10Gi
-    storageClassName: ""
-    # pg_dump only needs to be no older than the server, so a newer client is
-    # the safe default against whichever Postgres the operator runs.
-    image: postgres:17-alpine
-    # Continuous WAL archiving to S3-compatible storage, for point-in-time
-    # recovery. Needs access_key_id + secret_access_key in OpenBao at
-    # secretPath, and a bucket that already exists.
-    objectStore:
-      enabled: false
-      destinationPath: ""          # e.g. s3://backups/ideabrd
-      endpointURL: ""              # e.g. https://minio.example.com (blank = AWS)
-      secretPath: ideabrd/backup
-      # CNPG cron takes six fields, seconds first.
-      schedule: "0 0 2 * * *"
-      retentionPolicy: "30d"
-  app:
-    name: ideabrd            # database name
-    owner: ideabrd           # owning role (must equal the app-user username)
-  superuser:
-    userKey: dbsu
-    passwordKey: dbsupassw
-  appuser:
-    userKey: dbuser
-    passwordKey: dbpassw
-
-# The app no longer uses the database, so there is nothing to migrate.
-migrations:
-  enabled: false

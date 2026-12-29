@@ -105,7 +105,7 @@ holds the pytest suite.
 - [x] Name a shared idea on a collaborator's board — slugs are unique per owner, so an idea shared onto a board that already has that directory has nowhere to go
 - [x] Refuse to publish over a board repo that moved since last time — `board_commit_sha` is recorded on every publish and read by nothing, so a direct edit to the repo is silently overwritten
 - [x] Let collaboration be git's: two people who both link an idea's repo collaborate there by branch and PR, so IdeaCollaborator, IdeaInvitation and roles retire in favour of repo permissions
-- [ ] Take Postgres out — the models, the migrations, the CNPG cluster, the nightly backup and the volume it writes to, once nothing reads them
+- [x] Take Postgres out — the models, the migrations, the CNPG cluster, the nightly backup and the volume it writes to, once nothing reads them
 - [x] Promote a note-only idea to its own repo — an idea kept inside a board repo has nowhere for anyone else to link, so giving it a repo is what sharing now means
 - [x] Stop the board repo copying a linked idea at all — it records a reference and the board keys, so there is no second copy of the notes, to-dos or logo to explain, and none that can drift
 - [x] Show open pull requests on a repo-linked tile, now that a PR is where an idea's collaboration actually happens
